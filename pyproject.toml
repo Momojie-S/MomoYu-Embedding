@@ -1,0 +1,29 @@
+[project]
+name = "momoyu-embedding"
+version = "0.1.0"
+description = "MomoYu 系列的嵌入公共服务:本地 bge-m3 为主力,远端 API 兜底,双通道同模型向量互通"
+readme = "README.md"
+authors = [
+    { name = "DoctorReid", email = "doctorreid2024@outlook.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.165.1",
+    "httpx>=0.29.0",
+    "pydantic-settings>=2.16.4",
+    "sentence-transformers>=6.3.0",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[project.scripts]
+momoyu-embed = "momoyu_embedding.main:run"
+
+[dependency-groups]
+dev = [
+    "psutil>=7.2.2",
+    "pytest>=9.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

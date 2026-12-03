@@ -1,0 +1,80 @@
+"""HTTP 层合同测试。
+
+用假 service 替换模块级的 service,不加载真模型,验证 /v1/embeddings 的
+OpenAI 兼容格式和 /healthz 的结构。
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+import momoyu_embedding.main as main_module
+from momoyu_embedding.main import app
+
+
+class FakeService:
+    provider_names = ["local"]
+
+    def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
+        self.last_texts = texts
+        return [[1.0, 0.0] for _ in texts], "local"
+
+
+class FailingService(FakeService):
+    def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
+        raise RuntimeError("所有嵌入通道都失败:\nlocal: 熔断\nremote: 没配 key")
+
+
+@pytest.fixture()
+def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setattr(main_module, "service", FakeService())
+    return TestClient(app)
+
+
+def test_single_string_input(client: TestClient) -> None:
+    resp = client.post("/v1/embeddings", json={"model": "BAAI/bge-m3", "input": "你好"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["object"] == "list"
+    assert body["data"][0]["index"] == 0
+    assert body["data"][0]["object"] == "embedding"
+    assert isinstance(body["data"][0]["embedding"], list)
+    assert body["usage"]["total_tokens"] > 0
+
+
+def test_batch_input_preserves_order(client: TestClient) -> None:
+    resp = client.post(
+        "/v1/embeddings",
+        json={"input": ["第一条", "第二条", "第三条"]},
+    )
+
+    assert resp.status_code == 200
+    indexes = [item["index"] for item in resp.json()["data"]]
+    assert indexes == [0, 1, 2]
+
+
+def test_empty_list_is_rejected(client: TestClient) -> None:
+    resp = client.post("/v1/embeddings", json={"input": []})
+
+    assert resp.status_code == 422
+
+
+def test_all_channels_down_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main_module, "service", FailingService())
+    with TestClient(app) as test_client:
+        resp = test_client.post("/v1/embeddings", json={"input": "你好"})
+
+    assert resp.status_code == 503
+    assert "通道" in resp.json()["detail"]
+
+
+def test_healthz_shape(client: TestClient) -> None:
+    resp = client.get("/healthz")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "local" in body["providers"] and "remote" in body["providers"]
+    assert "available" in body["providers"]["local"]
