@@ -11,12 +11,14 @@
 
 from __future__ import annotations
 
+import os
 import time
 
 import psutil
 from sentence_transformers import SentenceTransformer
 
-MODEL_NAME = "BAAI/bge-m3"
+# 与服务配置同源:优先本地目录(避免碰网),默认 HF 名
+MODEL_NAME = os.environ.get("MOMOYU_EMBED_LOCAL_MODEL", "BAAI/bge-m3")
 
 
 def report(label: str, elapsed: float, count: int) -> None:
