@@ -90,9 +90,11 @@ curl http://127.0.0.1:21010/v1/embeddings `
 ### 加一个新云端
 
 1. 确认对方提供的也是 **BAAI/bge-m3**(OpenAI 兼容 `/v1/embeddings`)——**同模型是红线**:不同模型的向量不在同一空间,混用会互相污染检索结果;智谱 embedding-3 等其他模型因此不能进自动降级链
-2. `.env` 里把 `REMOTES` 配成多项,新项起个名字
+2. `.env` 里把 `REMOTES` 配成多项,新项起个名字;匿名免 key 的端点(如 OVHcloud)给该项配 `requires_api_key: false`
 3. `PROVIDER_ORDER` 按想要的优先级把新名字排进去
 4. 重启服务,`/healthz` 里确认新通道出现且 `available: true`
+
+**实测记录(2026-12-05)**:[OVHcloud AI Endpoints](https://www.ovhcloud.com/en/public-cloud/ai-endpoints/catalog/bge-m3) 的 bge-m3 达标——OpenAI 兼容、1024 维、与硅基流动余弦 0.99994+、国内直连可达;但匿名免费档限流「每 IP 每分钟 2 次」,本机宽带出口为共享 IP,安静 5 分钟后单发仍 429,匿名档基本不可用(拿 400 RPM 的 key 要注册 OVH 云项目,默认不接)。魔搭 API-Inference(`/v1/embeddings`,每日约 2000 次免费)待实测 bge-m3 是否上架。
 
 ## 硬件要求
 
