@@ -1,7 +1,8 @@
 """远端通道:调用 OpenAI 兼容的 /v1/embeddings 接口(默认硅基流动)。
 
 默认模型 BAAI/bge-m3 与本地通道相同,保证两端向量落在同一个空间。
-限流(429)、超时、服务不可用都按异常抛出,由上层降级到本地。
+限流(429)、超时、服务不可用都按异常抛出,由上层降级到下一个通道。
+可以配任意多个实例(每个有 own 名字),排进 PROVIDER_ORDER 里。
 """
 
 from __future__ import annotations
@@ -12,19 +13,23 @@ from momoyu_embedding.providers.base import EmbedVector
 
 
 class RemoteProvider:
-    name = "remote"
-
     def __init__(
         self,
         base_url: str,
         api_key: str,
         model: str,
         timeout_seconds: float = 15.0,
+        *,
+        name: str = "remote",
+        transport: httpx.Transport | None = None,
     ) -> None:
+        self.name = name
         self.base_url = base_url.rstrip("/")
         self.model = model
         self._api_key = api_key
         self._timeout = timeout_seconds
+        # transport 只给测试注入 MockTransport 用,生产恒为 None(httpx 自建连接池)。
+        self._transport = transport
         self._client: httpx.Client | None = None
 
     def available(self) -> bool:
@@ -35,6 +40,7 @@ class RemoteProvider:
             self._client = httpx.Client(
                 headers={"Authorization": f"Bearer {self._api_key}"},
                 timeout=self._timeout,
+                transport=self._transport,
             )
         return self._client
 

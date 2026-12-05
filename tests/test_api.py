@@ -76,5 +76,12 @@ def test_healthz_shape(client: TestClient) -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
+    assert "provider_order" in body
     assert "local" in body["providers"] and "remote" in body["providers"]
-    assert "available" in body["providers"]["local"]
+    for entry in body["providers"].values():
+        assert entry["kind"] in ("local", "remote")
+        assert "available" in entry
+        assert "model" in entry
+    # 本地通道独有:模型当前是否在内存里
+    assert "loaded" in body["providers"]["local"]
+    assert "loaded" not in body["providers"]["remote"]

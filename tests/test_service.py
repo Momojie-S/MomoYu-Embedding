@@ -112,3 +112,74 @@ def test_normalize_is_idempotent_and_safe_for_zero_vector() -> None:
 
     twice = normalize(normalize([[3.0, 4.0]]))
     assert twice == normalize([[3.0, 4.0]])
+
+
+def test_order_respected_across_three_providers() -> None:
+    first = FakeProvider("remote-a")
+    second = FakeProvider("remote-b")
+    third = FakeProvider("local")
+    service = EmbedService([first, second, third])
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "remote-a"
+    assert second.calls == [] and third.calls == []
+
+
+def test_failed_provider_cools_down_then_recovers() -> None:
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    flaky = FakeProvider("remote-a", error=RuntimeError("503"))
+    stable = FakeProvider("local")
+    service = EmbedService([flaky, stable], cooldown_seconds=60, clock=clock)
+
+    _, channel = service.embed(["一"])
+    assert channel == "local"
+
+    # 冷却期内直接跳过 flaky,连试都不试
+    state["now"] = 30.0
+    _, channel = service.embed(["二"])
+    assert channel == "local"
+    assert flaky.calls == []
+
+    # 冷却过后重新尝试;恢复了就正常服务
+    flaky._error = None
+    state["now"] = 61.0
+    _, channel = service.embed(["三"])
+    assert channel == "remote-a"
+    assert flaky.calls == [["三"]]
+
+
+def test_cooldown_disabled_retries_every_request() -> None:
+    flaky = FakeProvider("remote-a", error=RuntimeError("503"))
+    stable = FakeProvider("local")
+    service = EmbedService([flaky, stable])  # 默认 cooldown_seconds=0
+
+    service.embed(["一"])
+    service.embed(["二"])
+
+    # 没有冷却,失败通道每个请求都会被重新尝试
+    assert flaky.calls == []
+    assert stable.calls == [["一"], ["二"]]
+
+
+def test_cooldown_reason_shown_when_all_fail() -> None:
+    state = {"now": 0.0}
+    service = EmbedService(
+        [FakeProvider("remote-a", error=RuntimeError("a")), FakeProvider("remote-b", available=False)],
+        cooldown_seconds=60,
+        clock=lambda: state["now"],
+    )
+    with pytest.raises(RuntimeError):
+        service.embed(["一"])
+
+    # 第二次调用:remote-a 在冷却中,remote-b 不可用,失败原因要写清楚
+    state["now"] = 10.0
+    with pytest.raises(RuntimeError) as exc_info:
+        service.embed(["二"])
+
+    assert "冷却" in str(exc_info.value)
+    assert "remote-b" in str(exc_info.value)

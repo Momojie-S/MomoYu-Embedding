@@ -3,11 +3,27 @@
 所有配置项都能用环境变量覆盖,变量名 = 前缀 MOMOYU_EMBED_ + 字段名大写,
 例如 MOMOYU_EMBED_PORT=21010、MOMOYU_EMBED_REMOTE_API_KEY=sk-xxx。
 也支持从项目根目录的 .env 读取(便于放密钥,不入库)。
+
+远端通道有两种配法:
+- 平铺变量(REMOTE_BASE_URL/REMOTE_API_KEY/...):单个远端,名叫 remote,向后兼容;
+- REMOTES:JSON 列表,每项带自己的名字,可以配任意多个远端(后续加免费云端用)。
+  配了 REMOTES 就忽略平铺变量。
 """
 
 from __future__ import annotations
 
+from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class RemoteConfig(BaseModel):
+    """一个远端通道的定义。name 会出现在 PROVIDER_ORDER 和 /healthz 里。"""
+
+    name: str
+    base_url: str
+    api_key: str = ""
+    model: str = "BAAI/bge-m3"
+    timeout_seconds: float = 15.0
 
 
 class Settings(BaseSettings):
@@ -24,22 +40,48 @@ class Settings(BaseSettings):
     port: int = 21010
 
     # --- 通道顺序 ---
-    # 逗号分隔,排前面的先试,失败自动切下一个。
-    # local = 本机 CPU 推理(隐私优先);remote = 远端 API(兜底/离线本机不可用时)。
-    provider_order: str = "local,remote"
+    # 逗号分隔,排前面的先试,失败自动切下一个。名字来自 local + 各远端的名字。
+    # 云端优先(2026-12-05 裁定):硅基流动 bge-m3 免费档打头,本地模型退居兜底;
+    # 远端没配 key 时该通道自动跳过,顺序本身是安全的。
+    provider_order: str = "remote,local"
 
     # --- 本地通道 ---
     # 与远端保持同一个模型是双端向量互通的前提,改动需两边同步。
     local_model: str = "BAAI/bge-m3"
     # True 则服务启动时就加载模型(首次请求无冷启动);默认懒加载,服务秒起。
     preload_local: bool = False
+    # 本地模型空闲多少秒后自动卸载释放内存(约 2.5GB);0 = 永不卸载。
+    # 卸载后再用到会重新懒加载,冷启动代价由下一次请求承担。
+    local_idle_unload_seconds: int = 1800
 
-    # --- 远端通道(OpenAI 兼容,默认硅基流动) ---
+    # --- 失败冷却 ---
+    # 某通道调用失败后,这么多秒内的请求直接跳过它,不再白等一次失败
+    # (比如远端挂了,免得每个请求都先耗一次超时);成功会立即解除。0 = 关闭。
+    provider_cooldown_seconds: float = 60.0
+
+    # --- 远端通道(OpenAI 兼容) ---
+    # 多远端列表:以后找到新的免费云端,在这里加一项、把名字排进 PROVIDER_ORDER 即可。
+    remotes: list[RemoteConfig] = []
+    # 平铺单远端变量,仅在 REMOTES 未配置时生效(向后兼容),合成的通道名叫 remote。
     remote_base_url: str = "https://api.siliconflow.cn/v1"
-    # 未配置 key 时远端通道视为不可用,请求全部走本地。
+    # 未配置 key 时远端通道视为不可用,请求按顺序落到后面的通道。
     remote_api_key: str = ""
     remote_model: str = "BAAI/bge-m3"
     remote_timeout_seconds: float = 15.0
+
+    def resolved_remotes(self) -> list[RemoteConfig]:
+        """实际生效的远端列表:REMOTES 优先,否则用平铺变量合成一个名叫 remote 的远端。"""
+        if self.remotes:
+            return self.remotes
+        return [
+            RemoteConfig(
+                name="remote",
+                base_url=self.remote_base_url,
+                api_key=self.remote_api_key,
+                model=self.remote_model,
+                timeout_seconds=self.remote_timeout_seconds,
+            )
+        ]
 
 
 settings = Settings()

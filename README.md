@@ -4,10 +4,11 @@ MomoYu 系列的嵌入(embedding)公共服务。把文本变成向量,供 MomoYu
 
 ## 设计
 
-双通道同模型:本地 CPU 推理为主力,远端 API 兜底,两边跑的是**同一个模型**(BAAI/bge-m3),向量落在同一个空间,通道切换不需要重建向量库。
+多通道同模型:云端 API 优先、本地推理兜底(2026-12-05 调整,原先本地优先),所有通道跑**同一个模型**(BAAI/bge-m3),向量落在同一个空间,通道切换不需要重建向量库。
 
-- **本地通道**:sentence-transformers 加载 HuggingFace 原版权重,CPU 推理(约 2.5GB 内存,无 GPU 需求)。数据不出机器,隐私优先
-- **远端通道**:硅基流动 API(OpenAI 兼容,`BAAI/bge-m3` 当前免费)。本地模型加载失败或熔断时自动降级过去
+- **云端通道**:硅基流动 API(OpenAI 兼容,`BAAI/bge-m3`)。官方定价页将其标为免费——自 2024 年该平台上线 embedding 系列起持续免费至今,但平台保留调整权,并无书面永久承诺;个人量级远在免费档限流(RPM 2000–10000 / TPM 50万–1000万)之下。以后找到其他免费云端,加进 `REMOTES` 即可(见下文「加一个新云端」)
+- **本地通道**:sentence-transformers 加载 HuggingFace 原版权重,CPU 推理(约 2.5GB 内存,无 GPU 需求)。数据不出机器;云端故障时自动顶上,空闲一段时间自动卸载释放内存
+- 某通道调用失败后进入短冷却,冷却期内请求直接走下一个通道,不反复撞墙;成功即解除
 - 所有输出统一做 L2 归一化,检索端用内积/余弦都可以
 
 服务对外暴露 OpenAI 兼容的 `POST /v1/embeddings`,调用方永远只调这一个地址。
@@ -21,17 +22,19 @@ uv sync
 # 起服务(默认 127.0.0.1:21010)
 uv run momoyu-embed
 
-# 远端兜底要配硅基流动的 key(项目根目录建 .env)
+# 云端通道要配硅基流动的 key(项目根目录建 .env)
 echo MOMOYU_EMBED_REMOTE_API_KEY=sk-xxx > .env
 ```
 
-首次调用本地通道会从 HuggingFace 下载 bge-m3 权重(约 2.3GB)。直连不畅时用镜像:
+不配 key 也能跑:云端通道自动跳过,请求直接走本地。
+
+首次调用本地通道会从 HuggingFace 下载 bge-m3 权重(约 2.3GB)。直连不畅时用镜像;**本机实测 HF 与镜像的大文件通道都不可用,推荐魔搭直链**(见 MomoYu 项目记忆):
 
 ```powershell
 $env:HF_ENDPOINT='https://hf-mirror.com'; uv run momoyu-embed
 ```
 
-要消除首次请求的冷启动(启动时就加载模型):
+要消除本地通道首次请求的冷启动(启动时就加载模型):
 
 ```powershell
 $env:MOMOYU_EMBED_PRELOAD_LOCAL='true'; uv run momoyu-embed
@@ -51,7 +54,18 @@ curl http://127.0.0.1:21010/v1/embeddings `
 
 ### GET /healthz
 
-探活 + 各通道状态(是否可用/是否已加载/模型名)。
+探活 + 各通道状态。`providers` 按通道名逐一给出 `kind`(local/remote)、`available`(可用性)、`model`,本地通道额外带 `loaded`(模型当前是否在内存里,被空闲卸载后为 false):
+
+```json
+{
+  "status": "ok",
+  "provider_order": ["remote", "local"],
+  "providers": {
+    "remote": { "kind": "remote", "available": true, "model": "BAAI/bge-m3" },
+    "local": { "kind": "local", "available": true, "loaded": false, "model": "BAAI/bge-m3" }
+  }
+}
+```
 
 ## 配置
 
@@ -60,13 +74,25 @@ curl http://127.0.0.1:21010/v1/embeddings `
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `HOST` / `PORT` | `127.0.0.1` / `21010` | HTTP 监听地址 |
-| `PROVIDER_ORDER` | `local,remote` | 通道顺序,排前的先试,失败自动切下一个 |
+| `PROVIDER_ORDER` | `remote,local` | 通道顺序,排前的先试,失败自动切下一个;名字来自 `local` + 各远端的名字 |
 | `LOCAL_MODEL` | `BAAI/bge-m3` | 本地模型;**改动需与远端同步,否则向量不互通** |
 | `PRELOAD_LOCAL` | `false` | 启动时预加载本地模型 |
-| `REMOTE_BASE_URL` | `https://api.siliconflow.cn/v1` | 远端 OpenAI 兼容地址 |
-| `REMOTE_API_KEY` | 空 | 未配置则远端通道视为不可用 |
-| `REMOTE_MODEL` | `BAAI/bge-m3` | 远端模型 |
-| `REMOTE_TIMEOUT_SECONDS` | `15` | 远端请求超时 |
+| `LOCAL_IDLE_UNLOAD_SECONDS` | `1800` | 本地模型空闲多少秒后卸载释放内存;`0` = 永不卸载 |
+| `PROVIDER_COOLDOWN_SECONDS` | `60` | 通道失败后的冷却秒数,期间直接跳过;`0` = 关闭 |
+| `REMOTES` | 空 | 远端列表,JSON 数组,每项 `{"name","base_url","api_key","model","timeout_seconds"}`;配置后忽略下面的平铺变量 |
+| `REMOTE_BASE_URL` | `https://api.siliconflow.cn/v1` | 单远端写法的地址(通道名固定 `remote`) |
+| `REMOTE_API_KEY` | 空 | 未配置则该远端通道视为不可用 |
+| `REMOTE_MODEL` | `BAAI/bge-m3` | 单远端写法的模型 |
+| `REMOTE_TIMEOUT_SECONDS` | `15` | 单远端写法的请求超时 |
+
+单远端平铺写法向后兼容;`REMOTES` 一行放多个云端时建议整体用单引号包住、内部不加空格。
+
+### 加一个新云端
+
+1. 确认对方提供的也是 **BAAI/bge-m3**(OpenAI 兼容 `/v1/embeddings`)——**同模型是红线**:不同模型的向量不在同一空间,混用会互相污染检索结果;智谱 embedding-3 等其他模型因此不能进自动降级链
+2. `.env` 里把 `REMOTES` 配成多项,新项起个名字
+3. `PROVIDER_ORDER` 按想要的优先级把新名字排进去
+4. 重启服务,`/healthz` 里确认新通道出现且 `available: true`
 
 ## 硬件要求
 
@@ -78,5 +104,5 @@ curl http://127.0.0.1:21010/v1/embeddings `
 
 ```powershell
 uv sync                      # 含 dev 依赖
-uv run pytest                # 测试(不加载真模型,秒级完成)
+uv run pytest                # 测试(不加载真模型、不联网,秒级完成)
 ```

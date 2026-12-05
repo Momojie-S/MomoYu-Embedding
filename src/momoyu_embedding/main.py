@@ -24,19 +24,24 @@ logger = logging.getLogger("momoyu_embedding")
 def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider | RemoteProvider]]:
     """按配置的通道顺序组装服务,返回服务和供 /healthz 查看的 provider 表。"""
     providers: dict[str, LocalProvider | RemoteProvider] = {
-        "local": LocalProvider(cfg.local_model),
-        "remote": RemoteProvider(
-            base_url=cfg.remote_base_url,
-            api_key=cfg.remote_api_key,
-            model=cfg.remote_model,
-            timeout_seconds=cfg.remote_timeout_seconds,
-        ),
+        "local": LocalProvider(cfg.local_model, idle_unload_seconds=cfg.local_idle_unload_seconds),
     }
+    for remote_cfg in cfg.resolved_remotes():
+        if remote_cfg.name == "local" or remote_cfg.name in providers:
+            raise ValueError(f"通道名 {remote_cfg.name!r} 重复(local 和每个远端的名字都必须唯一)")
+        providers[remote_cfg.name] = RemoteProvider(
+            base_url=remote_cfg.base_url,
+            api_key=remote_cfg.api_key,
+            model=remote_cfg.model,
+            timeout_seconds=remote_cfg.timeout_seconds,
+            name=remote_cfg.name,
+        )
     order = [name.strip() for name in cfg.provider_order.split(",") if name.strip()]
     unknown = [name for name in order if name not in providers]
     if unknown:
-        raise ValueError(f"provider_order 里出现了未知的通道名: {unknown},可选 local/remote")
-    return EmbedService([providers[name] for name in order]), providers
+        raise ValueError(f"provider_order 里出现了未知的通道名: {unknown},可选: {', '.join(sorted(providers))}")
+    service = EmbedService([providers[name] for name in order], cooldown_seconds=cfg.provider_cooldown_seconds)
+    return service, providers
 
 
 service, provider_table = build_service(settings)
@@ -55,9 +60,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         except Exception as exc:
             logger.warning("本地模型预加载失败(已熔断,请求将走远端): %s", exc)
     yield
-    remote = provider_table["remote"]
-    if isinstance(remote, RemoteProvider):
-        remote.close()
+    for provider in provider_table.values():
+        if isinstance(provider, RemoteProvider):
+            provider.close()
 
 
 app = FastAPI(title="MomoYu-Embedding", version="0.1.0", lifespan=lifespan)
@@ -132,22 +137,20 @@ def embeddings(req: EmbeddingsRequest) -> EmbeddingsResponse:
 
 @app.get("/healthz")
 def healthz() -> dict:
-    local = provider_table["local"]
-    remote = provider_table["remote"]
+    providers = {}
+    for name, provider in provider_table.items():
+        entry: dict = {
+            "kind": "local" if isinstance(provider, LocalProvider) else "remote",
+            "available": provider.available(),
+            "model": provider.model,
+        }
+        if isinstance(provider, LocalProvider):
+            entry["loaded"] = provider.is_loaded
+        providers[name] = entry
     return {
         "status": "ok",
         "provider_order": service.provider_names,
-        "providers": {
-            "local": {
-                "available": local.available(),
-                "loaded": local.is_loaded,
-                "model": local.model,
-            },
-            "remote": {
-                "available": remote.available(),
-                "model": remote.model,
-            },
-        },
+        "providers": providers,
     }
 
 

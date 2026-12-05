@@ -1,0 +1,88 @@
+"""RemoteProvider 的网络行为测试。
+
+用 httpx.MockTransport 挡住真实网络,验证请求形状、响应解析和错误抛出。
+"""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from momoyu_embedding.providers.remote import RemoteProvider
+
+
+def make_provider(
+    handler,
+    api_key: str = "sk-test",
+    base_url: str = "https://api.example.com/v1",
+) -> tuple[RemoteProvider, list[httpx.Request]]:
+    captured: list[httpx.Request] = []
+
+    def recording_handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return handler(request)
+
+    provider = RemoteProvider(
+        base_url=base_url,
+        api_key=api_key,
+        model="BAAI/bge-m3",
+        transport=httpx.MockTransport(recording_handler),
+    )
+    return provider, captured
+
+
+def test_embed_reorders_by_index() -> None:
+    payload = {
+        "data": [
+            {"index": 1, "embedding": [0.0, 1.0]},
+            {"index": 0, "embedding": [1.0, 0.0]},
+        ]
+    }
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    vectors = provider.embed(["一", "二"])
+
+    # 响应里 index 是乱序回来的,输出要和输入顺序一致
+    assert vectors == [[1.0, 0.0], [0.0, 1.0]]
+
+
+def test_request_shape_and_auth_header() -> None:
+    payload = {"data": [{"index": 0, "embedding": [1.0]}]}
+    provider, captured = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    provider.embed(["你好"])
+
+    request = captured[0]
+    assert request.url == "https://api.example.com/v1/embeddings"
+    assert request.headers["Authorization"] == "Bearer sk-test"
+    body = request.read()
+    assert b'"model":"BAAI/bge-m3"' in body.replace(b" ", b"")
+    assert "你好".encode("utf-8") in body
+
+
+def test_base_url_trailing_slash_is_normalized() -> None:
+    payload = {"data": [{"index": 0, "embedding": [1.0]}]}
+    provider, captured = make_provider(
+        lambda request: httpx.Response(200, json=payload),
+        base_url="https://api.example.com/v1/",
+    )
+
+    provider.embed(["你好"])
+
+    assert str(captured[0].url) == "https://api.example.com/v1/embeddings"
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_http_errors_raise(status: int) -> None:
+    provider, _ = make_provider(lambda request: httpx.Response(status, json={"error": "x"}))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        provider.embed(["你好"])
+
+
+def test_available_depends_on_key() -> None:
+    with_key = RemoteProvider(base_url="https://x/v1", api_key="sk-1", model="m")
+    without_key = RemoteProvider(base_url="https://x/v1", api_key="", model="m")
+
+    assert with_key.available() is True
+    assert without_key.available() is False
