@@ -251,3 +251,43 @@ def test_non_integer_index_is_transient() -> None:
 
     with pytest.raises(TransientEmbedError):
         provider.embed(["你好"])
+
+
+def test_boolean_index_is_transient() -> None:
+    # bool 是 int 的子类,True 当 index 一样是坏数据
+    payload = {"data": [{"index": True, "embedding": [1.0]}]}
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_out_of_range_index_is_transient() -> None:
+    # 四审低-1d:index 排序后必须恰好是 0 到条数减一,[5,7] 这种对应关系已坏
+    payload = {
+        "data": [
+            {"index": 5, "embedding": [1.0]},
+            {"index": 7, "embedding": [0.0]},
+        ]
+    }
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["一", "二"])
+
+
+def test_huge_integer_value_is_transient() -> None:
+    # 四审低-1b:几百位的大整数在 isinf/isnan 判断时溢出(OverflowError),
+    # 也要按坏响应体处理,异常不能逃出冷却分类
+    body = '{"data": [{"index": 0, "embedding": [1.0, ' + "9" * 400 + "]}]}"
+    provider, _ = make_provider(lambda request: httpx.Response(200, content=body.encode()))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_httpx_client_uses_configured_timeout() -> None:
+    # 四审低-3:预算的前提是「provider.timeout 就是请求真正用的超时」,接线要锁定
+    provider = RemoteProvider(base_url="https://x/v1", api_key="k", model="m", timeout_seconds=3.5)
+
+    assert provider._get_client().timeout == httpx.Timeout(3.5)

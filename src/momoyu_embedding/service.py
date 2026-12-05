@@ -8,12 +8,14 @@
 4xx 拒收这类「等也没用」的错误不触发冷却;冷却过后第一次成功即解除。
 
 远端链总预算:一条请求里所有远端通道合计最多等这么多秒(本地兜底不受限)。
-这样远端数量再怎么加,「远端全挂落本地」的耗时都有上界,不会顶穿调用方的预算。
+远端数量再怎么加,「远端挂了落本地」的耗时在常见故障(超时、连接失败)下
+有上界,不会顶穿调用方的预算;预算只在开试前看一眼,管不住开试后的慢响应。
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable
 
@@ -25,11 +27,16 @@ logger = logging.getLogger("momoyu_embedding.service")
 
 
 def normalize(vectors: list[EmbedVector]) -> list[EmbedVector]:
-    """逐行 L2 归一化。幂等:已归一化的向量再归一化一次结果不变。"""
-    arr = np.asarray(vectors, dtype=np.float32)
-    norms = np.linalg.norm(arr, axis=1, keepdims=True)
-    norms[norms == 0.0] = 1.0  # 防止全零向量除零
-    return (arr / norms).tolist()
+    """逐行 L2 归一化。幂等:已归一化的向量再归一化一次结果不变。
+
+    超出 float32 的值会在转换和除法时变成 Inf/NaN,这是被服务层有限性检查
+    兜住的正常路径,溢出告警在这里静掉。
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        arr = np.asarray(vectors, dtype=np.float32)
+        norms = np.linalg.norm(arr, axis=1, keepdims=True)
+        norms[norms == 0.0] = 1.0  # 防止全零向量除零
+        return (arr / norms).tolist()
 
 
 class EmbedService:
@@ -82,16 +89,18 @@ class EmbedService:
                 errors.append(f"{provider.name}: 失败冷却中,还剩 {remaining:.0f} 秒")
                 continue
             # 远端链总预算:剩的时间不够这个远端的超时上限(加 0.5 秒余量给
-            # 建连和解析)就别开这一枪——开了也注定超时,白白顶穿调用方预算。
-            # 本地通道是最后兜底,不受它管。
+            # 建连和解析)就别开这一枪——开了也大概率超时,白白顶穿调用方预算。
+            # 本地通道是最后兜底,不受它管。timeout 属性缺失按无穷大处理
+            # (保守方向:宁可跳过,不可按零耗时放行)。
             if chain_deadline is not None and getattr(provider, "kind", "remote") != "local":
                 budget_left = chain_deadline - self._clock()
-                provider_timeout = getattr(provider, "timeout", 0.0)
+                provider_timeout = getattr(provider, "timeout", math.inf)
                 if budget_left < provider_timeout + 0.5:
                     errors.append(
                         f"{provider.name}: 远端链总预算只剩 {budget_left:.1f} 秒,"
                         f"不够它的超时上限 {provider_timeout:.0f} 秒,跳过"
                     )
+                    logger.warning("通道 %s 因远端链总预算被跳过: %s", provider.name, errors[-1])
                     continue
             try:
                 vectors = provider.embed(texts)
@@ -99,8 +108,15 @@ class EmbedService:
                     raise RuntimeError(
                         f"通道 {provider.name} 返回 {len(vectors)} 条向量,与输入 {len(texts)} 条不符"
                     )
+                normalized = normalize(vectors)
+                # 归一化后再查一遍有限性:超大值(超出 float32)会在归一化时变成
+                # NaN/Inf。这一道兜住所有通道(含本地)的所有坏值,坏向量不能交给调用方。
+                if not np.all(np.isfinite(np.asarray(normalized, dtype=np.float32))):
+                    raise TransientEmbedError(
+                        f"通道 {provider.name} 返回的向量含非有限值(数值溢出或坏数据)"
+                    )
                 self._cooldown_until.pop(provider.name, None)  # 成功即解除冷却
-                return normalize(vectors), provider.name
+                return normalized, provider.name
             except Exception as exc:
                 # 只有暂时性故障才值得冷却;4xx 拒收、条数不符这类问题等也没有用。
                 if self._cooldown_seconds > 0 and isinstance(exc, TransientEmbedError):

@@ -73,15 +73,17 @@ class RemoteProvider:
             if resp.status_code in (429, 408) or resp.status_code >= 500:
                 raise TransientEmbedError(f"远端暂时性故障: HTTP {resp.status_code}") from exc
             raise
-        # 200 但内容不可用同样是远端故障:解析失败、缺 data、条目残缺都按暂时性处理
+        # 200 但内容不可用同样是远端故障:解析失败、缺 data、条目残缺都按暂时性处理。
+        # 值校验也放进这个 try:超大整数在 isinf/isnan 判断时溢出(OverflowError),
+        # 同样是坏响应体,不能让异常逃出去绕过冷却。
         try:
             payload = resp.json()
             data = sorted(payload["data"], key=lambda item: item["index"])
             vectors = [item["embedding"] for item in data]
             indexes = [item["index"] for item in data]
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            self._validate_vectors(vectors, indexes)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
             raise TransientEmbedError(f"远端返回了不可用的响应体: {type(exc).__name__}: {exc}") from exc
-        self._validate_vectors(vectors, indexes)
         return vectors
 
     @staticmethod
@@ -94,8 +96,10 @@ class RemoteProvider:
 
         if any(isinstance(i, bool) or not isinstance(i, int) for i in indexes):
             raise _bad("index 不是整数")
-        if len(set(indexes)) != len(indexes):
-            raise _bad("index 有重复,与输入的对应关系不可信")
+        # 排序后必须恰好是 0 到条数减一:重复(0,0)或跳号(5,7)都意味着
+        # 向量和输入的对应关系已经坏了
+        if indexes != list(range(len(indexes))):
+            raise _bad("index 不连续,与输入的对应关系不可信")
         dim: int | None = None
         for pos, vec in enumerate(vectors):
             if not isinstance(vec, list) or not vec:

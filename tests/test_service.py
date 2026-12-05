@@ -340,3 +340,129 @@ def test_budget_skip_reason_shown_when_all_fail() -> None:
 
     message = str(exc_info.value)
     assert "remote-b" in message and "预算" in message
+
+
+def test_budget_skip_does_not_record_cooldown() -> None:
+    # 四审低-3 交互:因预算被跳过不是故障,不能顺手记冷却;否则下一个预算
+    # 充足的请求会误伤这个远端
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    first = BudgetConsumingProvider(
+        "remote-a", cost_seconds=6.0, error=RuntimeError("HTTP 400")  # 非暂时性:a 不冷却
+    ).bind(state)
+    first.timeout = 5.0
+    second = FakeProvider("remote-b")
+    second.timeout = 5.0
+    local = FakeProvider("local", kind="local")
+    service = EmbedService(
+        [first, second, local],
+        cooldown_seconds=60,
+        clock=clock,
+        remote_chain_budget_seconds=7.0,
+    )
+
+    _, channel = service.embed(["一"])  # a 耗 6 秒失败;b 剩 1 秒不够,因预算跳过
+    assert channel == "local"
+    assert service.cooldown_remaining("remote-b") == 0.0  # 预算跳过不留冷却
+
+    first._available = False  # a 出局,预算给 b 腾出整份
+    state["now"] = 7.0
+    _, channel = service.embed(["二"])
+
+    assert channel == "remote-b"  # b 照常被尝试(若跳过误记了冷却,这里会落到 local)
+    assert second.attempts == 1
+
+
+def test_chain_budget_attempts_second_remote_when_it_fits() -> None:
+    # 四审低-3 正向用例:第一个远端快速失败后预算还够,第二个远端必须被尝试
+    # (防「预算消耗过就全跳过」的过度收紧变异)
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    first = BudgetConsumingProvider(
+        "remote-a", cost_seconds=1.0, error=TransientEmbedError("503")
+    ).bind(state)
+    second = FakeProvider("remote-b")
+    second.timeout = 5.0
+    local = FakeProvider("local", kind="local")
+    service = EmbedService(
+        [first, second, local],
+        clock=clock,
+        remote_chain_budget_seconds=7.0,
+    )
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "remote-b"  # 剩 6.0 ≥ 5 + 0.5,第二个远端要被试
+    assert second.attempts == 1
+
+
+def test_chain_budget_skips_when_margin_does_not_fit() -> None:
+    # 夹逼 0.5 秒余量的另一侧:剩 5.4 秒 < 5 + 0.5,第二个远端不试
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    first = BudgetConsumingProvider(
+        "remote-a", cost_seconds=1.6, error=TransientEmbedError("503")
+    ).bind(state)
+    second = FakeProvider("remote-b")
+    second.timeout = 5.0
+    local = FakeProvider("local", kind="local")
+    service = EmbedService(
+        [first, second, local],
+        clock=clock,
+        remote_chain_budget_seconds=7.0,
+    )
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "local"
+    assert second.attempts == 0
+
+
+def test_provider_without_timeout_attr_is_skipped_under_budget() -> None:
+    # 四审低-2:timeout 属性缺失按无穷大处理(保守方向)——宁可跳过,
+    # 不可按零耗时放行绕过预算
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    mystery = FakeProvider("mystery")
+    del mystery.timeout  # 模拟没声明 timeout 的第三方通道
+    local = FakeProvider("local", kind="local")
+    service = EmbedService(
+        [mystery, local],
+        clock=clock,
+        remote_chain_budget_seconds=7.0,
+    )
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "local"
+    assert mystery.attempts == 0
+
+
+def test_overflowing_vectors_are_transient_after_normalize() -> None:
+    # 四审低-1a:1e300 在双精度下有限、float32 归一化时溢出成 NaN。
+    # 服务层归一化后的有限性检查要把这类坏值挡住并按暂时性故障冷却
+    class BigValueProvider(FakeProvider):
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            self.attempts += 1
+            return [[1e300, 1e300] for _ in texts]
+
+    bad = BigValueProvider("remote-a")
+    local = FakeProvider("local", kind="local")
+    service = EmbedService([bad, local], cooldown_seconds=60)
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "local"
+    assert service.cooldown_remaining("remote-a") > 0  # 坏向量按暂时性故障冷却

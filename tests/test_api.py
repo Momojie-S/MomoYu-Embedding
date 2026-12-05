@@ -31,6 +31,9 @@ class FailingService(FakeService):
 
 @pytest.fixture()
 def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    # 万一运行环境配了 PRELOAD_LOCAL,lifespan 会去加载真模型,把测试拖慢 8 秒;
+    # 这些合同测试不关心预加载,统一钉死为关(四审低-4)
+    monkeypatch.setattr(main_module.settings, "preload_local", False)
     monkeypatch.setattr(main_module, "service", FakeService())
     return TestClient(app)
 
@@ -65,6 +68,7 @@ def test_empty_list_is_rejected(client: TestClient) -> None:
 
 
 def test_all_channels_down_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main_module.settings, "preload_local", False)  # 同上,不加载真模型
     monkeypatch.setattr(main_module, "service", FailingService())
     with TestClient(app) as test_client:
         resp = test_client.post("/v1/embeddings", json={"input": "你好"})

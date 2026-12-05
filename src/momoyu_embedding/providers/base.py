@@ -27,6 +27,9 @@ class EmbedProvider(Protocol):
     model: str
     # 通道种类:local 不受远端链总预算约束(它是最后的兜底),remote 受。
     kind: str
+    # 这个通道一次尝试最多等多久(秒);服务算远端链总预算要用。缺了这个属性,
+    # 服务会按无穷大处理(宁可跳过,不可按零耗时放行)。
+    timeout: float
 
     def available(self) -> bool: ...
 

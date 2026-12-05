@@ -165,8 +165,8 @@ def test_chain_budget_default_and_wiring() -> None:
     service, _ = build_service(cfg)
     assert service._chain_budget == 7.0
 
-    service2, _ = build_service(Settings(_env_file=None, remote_chain_budget_seconds=3.25))
-    assert service2._chain_budget == 3.25
+    service2, _ = build_service(Settings(_env_file=None, remote_chain_budget_seconds=9.25))
+    assert service2._chain_budget == 9.25  # 合法预算(须大于默认远端超时 5 + 0.5),接线生效
 
 
 def test_timeouts_and_budget_reject_inf_and_nan() -> None:
@@ -262,3 +262,49 @@ def test_build_service_rejects_blank_remote_name() -> None:
 def test_remote_config_rejects_non_positive_timeout() -> None:
     with pytest.raises(ValueError):
         RemoteConfig(name="x", base_url="https://x/v1", timeout_seconds=0)
+
+
+def test_build_service_rejects_remote_timeout_not_under_budget() -> None:
+    # 四审中-1:远端超时 + 0.5 ≥ 总预算的远端一次也轮不上,会静默走本地,
+    # 这种配置错误必须启动时报出来,不能放过去
+    bad = Settings(
+        _env_file=None,
+        remote_timeout_seconds=7.0,
+        remote_chain_budget_seconds=7.0,
+    )
+    with pytest.raises(ValueError) as exc_info:
+        build_service(bad)
+    message = str(exc_info.value)
+    assert "remote" in message and "预算" in message
+
+    # 边界:恰好差 0.5 也算不够(起表到检查之间还有耗时),同样报错
+    edge = Settings(
+        _env_file=None,
+        remote_timeout_seconds=6.5,
+        remote_chain_budget_seconds=7.0,
+    )
+    with pytest.raises(ValueError):
+        build_service(edge)
+
+    # 调大预算后放行
+    ok = Settings(
+        _env_file=None,
+        remote_timeout_seconds=6.5,
+        remote_chain_budget_seconds=8.0,
+    )
+    build_service(ok)
+
+    # 预算 0 = 关闭,不校验
+    off = Settings(
+        _env_file=None,
+        remote_timeout_seconds=9.0,
+        remote_chain_budget_seconds=0,
+    )
+    build_service(off)
+
+
+def test_cooldown_rejects_inf_and_nan() -> None:
+    # 四审低-5:inf 冷却等于永久冷却,nan 冷却等于静默失效,时长字段一并拒收
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, provider_cooldown_seconds=bad)

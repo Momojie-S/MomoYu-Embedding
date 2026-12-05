@@ -62,6 +62,21 @@ def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider 
     if unused:
         # 配置了却没排进顺序的通道不会被调用;不提醒的话,看 /healthz 会误以为它在值班。
         logger.warning("这些通道配置了但没排进 provider_order,不会被调用: %s", ", ".join(unused))
+    # 四审中-1:预算只在开试前看一眼,「远端超时 + 0.5 秒余量 ≥ 总预算」的远端
+    # 一次也轮不上,还会静默走本地——这种配置错误必须在启动时就报出来。
+    budget = cfg.remote_chain_budget_seconds
+    if budget > 0:
+        for name in order:
+            provider = providers[name]
+            if getattr(provider, "kind", "remote") == "local":
+                continue  # 本地兜底不受预算管
+            timeout = getattr(provider, "timeout", None)
+            if timeout is not None and timeout + 0.5 >= budget:
+                raise ValueError(
+                    f"远端 {name} 的超时 {timeout} 秒(+0.5 秒余量)不小于远端链总预算 "
+                    f"{budget} 秒,它永远不会被尝试。调大 REMOTE_CHAIN_BUDGET_SECONDS,"
+                    "或调小该远端的 timeout_seconds"
+                )
     service = EmbedService(
         [providers[name] for name in order],
         cooldown_seconds=cfg.provider_cooldown_seconds,
