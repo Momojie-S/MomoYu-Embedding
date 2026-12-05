@@ -94,7 +94,7 @@ curl http://127.0.0.1:21010/v1/embeddings `
 3. `PROVIDER_ORDER` 按想要的优先级把新名字排进去
 4. 重启服务,`/healthz` 里确认新通道出现且 `available: true`
 
-**实测记录(2026-12-05)**:[OVHcloud AI Endpoints](https://www.ovhcloud.com/en/public-cloud/ai-endpoints/catalog/bge-m3) 的 bge-m3 达标——OpenAI 兼容、1024 维、与硅基流动余弦 0.99994+、国内直连可达;但匿名免费档限流「每 IP 每分钟 2 次」,本机宽带出口为共享 IP,安静 5 分钟后单发仍 429,匿名档基本不可用(拿 400 RPM 的 key 要注册 OVH 云项目,默认不接)。魔搭 ModelScope API-Inference:用 `GET /v1/models` 列出令牌实际可调的全部 40 个模型,**没有任何 embedding 模型**(网站上能搜到的 BGE 是模型仓库,不是免费 API 供给)——此路不通。
+**实测记录(2026-12-05)**:**模力方舟([moark.com](https://moark.com),开源中国旗下)已接入为第二远端**——`https://api.moark.com/v1/embeddings`,OpenAI 兼容,1024 维,与硅基流动余弦 0.999914;免费体验访问令牌每日 100 次调用(账号级),模型页标「免费」;注意该免费实例当晚实测在抖动(间歇 503),架构上靠失败冷却兜住,挂了自动跳过、活了自动接回。OVHcloud AI Endpoints 的 bge-m3 向量达标(余弦 0.99994+)但匿名档限流「每 IP 每分钟 2 次」撞上本机共享出口 IP,安静 5 分钟后单发仍 429,默认不接。魔搭 ModelScope API-Inference:`GET /v1/models` 列出令牌实际可调的全部 40 个模型,**没有任何 embedding 模型**(网站上能搜到的 BGE 是模型仓库,不是免费 API 供给)——此路不通。
 
 ## 硬件要求
 
