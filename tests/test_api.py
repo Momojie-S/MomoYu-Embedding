@@ -92,3 +92,29 @@ def test_healthz_shape(client: TestClient) -> None:
     assert "loaded" in body["providers"]["local"]
     remote_entries = [e for e in body["providers"].values() if e["kind"] == "remote"]
     assert all("loaded" not in e for e in remote_entries)
+
+
+def test_shutdown_stops_idle_unload_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 复审 L3:退出时要真的停掉本地通道的卸载线程,别只靠 daemon 兜底
+    import threading
+
+    stop_event = threading.Event()
+    stopped = {"called": False}
+
+    class SpyLocal:
+        name = "local"
+        model = "m"
+
+        def available(self) -> bool:
+            return True
+
+        def shutdown(self) -> None:
+            stopped["called"] = True
+            stop_event.set()
+
+    monkeypatch.setattr(main_module, "provider_table", {"local": SpyLocal()})
+    with TestClient(app):
+        pass
+
+    assert stopped["called"] is True
+    assert stop_event.is_set()

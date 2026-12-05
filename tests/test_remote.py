@@ -73,12 +73,45 @@ def test_base_url_trailing_slash_is_normalized() -> None:
     assert str(captured[0].url) == "https://api.example.com/v1/embeddings"
 
 
-@pytest.mark.parametrize("status", [429, 500, 503])
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
 def test_server_side_and_rate_limit_errors_are_transient(status: int) -> None:
     provider, _ = make_provider(lambda request: httpx.Response(status, json={"error": "x"}))
 
     with pytest.raises(TransientEmbedError):
         provider.embed(["你好"])
+
+
+def test_read_timeout_is_transient() -> None:
+    # 复审 M2:超时必须归类为暂时性故障(只测连接失败的话,把超时踢出分类的变异抓不住)
+    def hanging(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("读超时", request=_request)
+
+    provider, _ = make_provider(hanging)
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_malformed_success_body_is_transient() -> None:
+    # 200 但内容不是 JSON:远端故障,该冷却,不该算调用方的错
+    provider, _ = make_provider(lambda request: httpx.Response(200, content=b"gateway garbage <html>"))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_missing_data_field_is_transient() -> None:
+    provider, _ = make_provider(lambda request: httpx.Response(200, json={"object": "list"}))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_blank_key_counts_as_missing() -> None:
+    # 复审 L5:纯空白的 key 不能算已配置,否则会发出空 Bearer 头
+    provider = RemoteProvider(base_url="https://x/v1", api_key="   ", model="m")
+
+    assert provider.available() is False
 
 
 def test_client_error_is_not_transient() -> None:

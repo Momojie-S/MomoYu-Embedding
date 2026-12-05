@@ -21,6 +21,11 @@ from momoyu_embedding.service import EmbedService
 logger = logging.getLogger("momoyu_embedding")
 
 
+def _looks_like_hf_model_id(name: str) -> bool:
+    """形如 org/name 的 HF 模型 ID。本地路径(盘符、反斜杠)没法和远端 ID 严格比对。"""
+    return name.count("/") == 1 and "\\" not in name and ":" not in name
+
+
 def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider | RemoteProvider]]:
     """按配置的通道顺序组装服务,返回服务和供 /healthz 查看的 provider 表。"""
     providers: dict[str, LocalProvider | RemoteProvider] = {
@@ -31,7 +36,7 @@ def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider 
             raise ValueError("远端通道名不能是空白")
         if remote_cfg.name == "local" or remote_cfg.name in providers:
             raise ValueError(f"通道名 {remote_cfg.name!r} 重复(local 和每个远端的名字都必须唯一)")
-        if remote_cfg.model != cfg.local_model:
+        if remote_cfg.model != cfg.local_model and _looks_like_hf_model_id(cfg.local_model):
             logger.warning(
                 "远端 %s 的模型 (%s) 与本地 (%s) 不同:两边向量不在同一空间,切换时向量库不兼容",
                 remote_cfg.name,
@@ -80,7 +85,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     for provider in provider_table.values():
         if isinstance(provider, RemoteProvider):
             provider.close()
-        elif isinstance(provider, LocalProvider):
+        elif hasattr(provider, "shutdown"):
             provider.shutdown()
 
 

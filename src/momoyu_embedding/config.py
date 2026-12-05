@@ -26,7 +26,10 @@ class RemoteConfig(BaseModel):
     # available() 不再要求配了 key 才算可用。
     requires_api_key: bool = True
     model: str = "BAAI/bge-m3"
-    timeout_seconds: float = Field(default=15.0, gt=0)
+    # 默认 5 秒:主要调用方(MomoYu-Soul)单条文本预算 10 秒,远端超时必须明显
+    # 小于它,才容得下「远端失败落本地」的兜底链路(复审 H2)。慢的远端不该
+    # 占在链路前面,调大超时解决不了它的慢。
+    timeout_seconds: float = Field(default=5.0, gt=0)
 
 
 class Settings(BaseSettings):
@@ -73,7 +76,7 @@ class Settings(BaseSettings):
     # 未配置 key 时远端通道视为不可用,请求按顺序落到后面的通道。
     remote_api_key: str = ""
     remote_model: str = "BAAI/bge-m3"
-    remote_timeout_seconds: float = 15.0
+    remote_timeout_seconds: float = Field(default=5.0, gt=0)
 
     def resolved_remotes(self) -> list[RemoteConfig]:
         """实际生效的远端列表:REMOTES 优先,否则用平铺变量合成一个名叫 remote 的远端。"""

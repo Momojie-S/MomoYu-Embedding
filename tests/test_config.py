@@ -20,6 +20,15 @@ def test_default_order_is_cloud_first() -> None:
     assert cfg.provider_cooldown_seconds == 150.0
 
 
+def test_default_remote_timeout_fits_caller_budget() -> None:
+    # 复审 H2:调用方单条预算 10 秒,远端默认超时必须明显小于它,
+    # 否则「远端失败落本地」的兜底链路会先超时
+    cfg = Settings(_env_file=None)
+    assert cfg.remote_timeout_seconds == 5.0
+    assert cfg.remote_timeout_seconds < 10
+    assert RemoteConfig(name="x", base_url="https://x/v1").timeout_seconds == 5.0
+
+
 def test_flat_vars_still_build_single_remote() -> None:
     cfg = Settings(_env_file=None, remote_api_key="sk-x")
 
@@ -136,6 +145,40 @@ def test_build_service_wires_cooldown_and_idle_unload() -> None:
 
     assert service._cooldown_seconds == 11.5
     assert table["local"]._idle_seconds == 77
+
+
+def test_build_service_wires_remote_timeout() -> None:
+    # 复审 H2 的配套:超时接线也要有测试锁定
+    cfg = Settings(_env_file=None, remote_timeout_seconds=3.5)
+
+    _, table = build_service(cfg)
+
+    assert table["remote"]._timeout == 3.5
+
+
+def test_model_mismatch_warns_only_for_comparable_local_ids(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    # 本地是 HF 模型 ID 且与远端不同:要告警(向量不同空间的红线)
+    cfg = Settings(
+        _env_file=None,
+        local_model="BAAI/bge-m3",
+        remote_model="BAAI/bge-large-zh-v1.5",
+    )
+    with caplog.at_level(logging.WARNING, logger="momoyu_embedding"):
+        build_service(cfg)
+    assert any("不在同一空间" in r.message for r in caplog.records)
+
+    # 本地是本地路径:没法和远端 ID 严格比对,不该每次启动都误报(复审 M3)
+    caplog.clear()
+    cfg2 = Settings(
+        _env_file=None,
+        local_model=r"D:\code\models\bge-m3",
+        remote_model="bge-m3",
+    )
+    with caplog.at_level(logging.WARNING, logger="momoyu_embedding"):
+        build_service(cfg2)
+    assert not any("不在同一空间" in r.message for r in caplog.records)
 
 
 def test_default_cooldown_beats_caller_budget() -> None:

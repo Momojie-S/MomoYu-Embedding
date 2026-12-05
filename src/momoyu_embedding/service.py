@@ -10,12 +10,15 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 
 import numpy as np
 
 from momoyu_embedding.providers.base import EmbedProvider, EmbedVector, TransientEmbedError
+
+logger = logging.getLogger("momoyu_embedding.service")
 
 
 def normalize(vectors: list[EmbedVector]) -> list[EmbedVector]:
@@ -80,4 +83,5 @@ class EmbedService:
                 if self._cooldown_seconds > 0 and isinstance(exc, TransientEmbedError):
                     self._cooldown_until[provider.name] = self._clock() + self._cooldown_seconds
                 errors.append(f"{provider.name}: {type(exc).__name__}: {exc}")
+                logger.warning("通道降级: %s", errors[-1])
         raise RuntimeError("所有嵌入通道都失败:\n" + "\n".join(errors))

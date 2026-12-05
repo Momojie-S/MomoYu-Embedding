@@ -84,9 +84,14 @@ def test_idle_unload_really_frees_memory() -> None:
     wr = weakref.ref(provider._st_model)
     age_last_used(provider, seconds=9999)
 
-    assert provider.unload_now() is True
-    assert provider.is_loaded is False
-    gc.collect()  # 实现自身该调的 collect 已经调过;这里再兜底一次
+    # 禁掉自动垃圾回收:断言能否通过完全取决于实现自己的 gc.collect,
+    # 否则解释器恰好跑了一轮回收会把没实现释放的变异放过(复审 H1)。
+    gc.disable()
+    try:
+        assert provider.unload_now() is True
+        assert provider.is_loaded is False
+    finally:
+        gc.enable()
     assert wr() is None  # 模型对象真的没了,内存才算是释放了
 
 

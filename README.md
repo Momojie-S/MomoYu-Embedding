@@ -40,6 +40,8 @@ $env:HF_ENDPOINT='https://hf-mirror.com'; uv run momoyu-embed
 $env:MOMOYU_EMBED_PRELOAD_LOCAL='true'; uv run momoyu-embed
 ```
 
+不预加载时有一个已知代价:服务重启后本地模型从未加载,第一次远端故障的兜底要现导入现加载(约 10 秒),可能超过调用方的单条超时一次;之后模型已热,不再发生。介意就开预加载。
+
 ## API
 
 ### POST /v1/embeddings
@@ -79,11 +81,11 @@ curl http://127.0.0.1:21010/v1/embeddings `
 | `PRELOAD_LOCAL` | `false` | 启动时预加载本地模型 |
 | `LOCAL_IDLE_UNLOAD_SECONDS` | `1800` | 本地模型空闲多少秒后卸载释放内存;`0` = 永不卸载 |
 | `PROVIDER_COOLDOWN_SECONDS` | `150` | 通道暂时性故障(超时/连接失败/限流/5xx)后的冷却秒数,期间直接跳过;`0` = 关闭 |
-| `REMOTES` | 空 | 远端列表,JSON 数组,每项 `{"name","base_url","api_key","model","timeout_seconds"}`;配置后忽略下面的平铺变量 |
+| `REMOTES` | 空 | 远端列表,JSON 数组,每项 `{"name","base_url","api_key","model","timeout_seconds"}`(默认 5 秒);配置后忽略下面的平铺变量 |
 | `REMOTE_BASE_URL` | `https://api.siliconflow.cn/v1` | 单远端写法的地址(通道名固定 `remote`) |
 | `REMOTE_API_KEY` | 空 | 未配置则该远端通道视为不可用 |
 | `REMOTE_MODEL` | `BAAI/bge-m3` | 单远端写法的模型 |
-| `REMOTE_TIMEOUT_SECONDS` | `15` | 单远端写法的请求超时 |
+| `REMOTE_TIMEOUT_SECONDS` | `5` | 单远端写法的请求超时;默认刻意小于调用方 10 秒的单条预算 |
 
 单远端平铺写法向后兼容;`REMOTES` 一行放多个云端时建议整体用单引号包住、内部不加空格。
 

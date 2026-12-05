@@ -27,7 +27,7 @@ class RemoteProvider:
         self.name = name
         self.base_url = base_url.rstrip("/")
         self.model = model
-        self._api_key = api_key
+        self._api_key = (api_key or "").strip()  # 纯空白的 key 等于没配
         self._timeout = timeout_seconds
         self._requires_api_key = requires_api_key
         # transport 只给测试注入 MockTransport 用,生产恒为 None(httpx 自建连接池)。
@@ -62,14 +62,19 @@ class RemoteProvider:
         try:
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            # 限流和服务端错误是暂时性的;4xx 是这批输入或配置的问题,等也没用
-            if resp.status_code == 429 or resp.status_code >= 500:
+            # 限流、请求超时(408)和服务端错误是暂时性的;其余 4xx 是这批输入
+            # 或配置的问题,等也没用
+            if resp.status_code in (429, 408) or resp.status_code >= 500:
                 raise TransientEmbedError(f"远端暂时性故障: HTTP {resp.status_code}") from exc
             raise
-        payload = resp.json()
-        # 按 index 归位,保证输出顺序和输入一致
-        data = sorted(payload["data"], key=lambda item: item["index"])
-        return [item["embedding"] for item in data]
+        # 200 但内容不可用同样是远端故障:解析失败、缺 data、条目残缺都按暂时性处理
+        try:
+            payload = resp.json()
+            data = sorted(payload["data"], key=lambda item: item["index"])
+            vectors = [item["embedding"] for item in data]
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise TransientEmbedError(f"远端返回了不可用的响应体: {type(exc).__name__}: {exc}") from exc
+        return vectors
 
     def close(self) -> None:
         if self._client is not None:
