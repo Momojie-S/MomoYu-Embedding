@@ -76,8 +76,9 @@ class Settings(BaseSettings):
     # 预算只在开试前看一眼:常见故障(超时、连接失败)下兜底耗时因此有上界,
     # 但管不住开试后的慢响应(httpx 的超时是分段计的,不是整次请求的总时长)。
     # 默认 7 秒:给调用方 10 秒预算留出本地推理的时间。0 = 关闭(逐个试到底)。
-    # 每个远端的 timeout_seconds + 0.5 必须小于预算,否则启动直接报错
-    # (main.build_service 校验)——那样的远端一次也轮不上,等于静默禁用。
+    # 每个远端的 timeout_seconds + 0.5 若不小于预算,该远端每次都会以缩短的
+    # 超时(预算减 0.5 秒)尝试——裁定是多给一次机会,不是报废;启动时打告警
+    # 提醒确认(main.build_service)。
     remote_chain_budget_seconds: float = Field(default=7.0, ge=0, allow_inf_nan=False)
 
     # --- 远端通道(OpenAI 兼容) ---

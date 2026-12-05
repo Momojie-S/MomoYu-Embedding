@@ -291,3 +291,14 @@ def test_httpx_client_uses_configured_timeout() -> None:
     provider = RemoteProvider(base_url="https://x/v1", api_key="k", model="m", timeout_seconds=3.5)
 
     assert provider._get_client().timeout == httpx.Timeout(3.5)
+
+
+def test_timeout_override_reaches_httpx_request() -> None:
+    # 裁定「多给一次机会」的落地:单次覆盖超时要真的传到 httpx 请求上
+    # (httpx 会把单次超时归一化成建连/读/写/取连接四段的字典)
+    payload = {"data": [{"index": 0, "embedding": [1.0]}]}
+    provider, captured = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    provider.embed(["你好"], timeout_override=2.0)
+
+    assert captured[0].extensions.get("timeout") == httpx.Timeout(2.0).as_dict()

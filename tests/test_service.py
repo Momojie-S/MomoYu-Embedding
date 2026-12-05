@@ -466,3 +466,74 @@ def test_overflowing_vectors_are_transient_after_normalize() -> None:
 
     assert channel == "local"
     assert service.cooldown_remaining("remote-a") > 0  # 坏向量按暂时性故障冷却
+
+
+# --- 预算不够时「多给一次机会」(四审低-7 裁定,2026-12-05) ---
+
+
+class OverrideAwareProvider(FakeProvider):
+    """声明支持单次缩短超时的替身,记录服务传进来的覆盖值。"""
+
+    accepts_timeout_override = True
+
+    def __init__(self, name: str, **kwargs) -> None:
+        super().__init__(name, **kwargs)
+        self.received_overrides: list[float | None] = []
+
+    def embed(
+        self, texts: list[str], *, timeout_override: float | None = None
+    ) -> list[list[float]]:
+        self.received_overrides.append(timeout_override)
+        return super().embed(texts)
+
+
+def test_chain_budget_shortens_timeout_for_supported_remote() -> None:
+    """预算不够整档超时时,支持缩短超时的远端用剩余预算再试,而不是直接跳过。"""
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    first = BudgetConsumingProvider(
+        "remote-a", cost_seconds=6.0, error=TransientEmbedError("503")
+    ).bind(state)
+    first.timeout = 5.0
+    second = OverrideAwareProvider("remote-b")
+    second.timeout = 5.0
+    local = FakeProvider("local", kind="local")
+    service = EmbedService(
+        [first, second, local],
+        clock=clock,
+        remote_chain_budget_seconds=7.0,
+    )
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "remote-b"                # 第二个远端得到了这一次机会
+    assert second.received_overrides == [0.5]   # 超时 = 剩余预算 1.0 - 0.5 秒余量
+    assert local.attempts == 0
+
+
+def test_chain_budget_skips_supported_remote_when_budget_cannot_even_shorten() -> None:
+    """剩余预算连 0.5 秒余量都盖不住时,连缩短的尝试也不开,免得必败白试。"""
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    first = BudgetConsumingProvider(
+        "remote-a", cost_seconds=6.8, error=TransientEmbedError("503")
+    ).bind(state)
+    second = OverrideAwareProvider("remote-b")
+    second.timeout = 5.0
+    local = FakeProvider("local", kind="local")
+    service = EmbedService(
+        [first, second, local],
+        clock=clock,
+        remote_chain_budget_seconds=7.0,
+    )
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "local"
+    assert second.attempts == 0  # 剩 0.2 秒,减掉余量是负数,不开枪

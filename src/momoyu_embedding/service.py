@@ -71,9 +71,9 @@ class EmbedService:
     def embed(self, texts: list[str]) -> tuple[list[EmbedVector], str]:
         """返回 (向量列表, 实际使用的通道名)。
 
-        通道按配置顺序尝试:当前通道不可用、在冷却,或远端链预算不够等它
-        超时,就跳过;调用失败也切下一个。全部失败时抛 RuntimeError,
-        附带每个通道的失败原因。
+        通道按配置顺序尝试:当前通道不可用或在冷却就跳过,调用失败也切下一个;
+        远端链预算不够等整档超时,支持缩短超时的通道会用剩余预算再试一次,
+        其余跳过。全部失败时抛 RuntimeError,附带每个通道的失败原因。
         """
         errors: list[str] = []
         # 总预算从第一个通道开试前起表,一条请求一份额度。
@@ -89,21 +89,27 @@ class EmbedService:
                 errors.append(f"{provider.name}: 失败冷却中,还剩 {remaining:.0f} 秒")
                 continue
             # 远端链总预算:剩的时间不够这个远端的超时上限(加 0.5 秒余量给
-            # 建连和解析)就别开这一枪——开了也大概率超时,白白顶穿调用方预算。
-            # 本地通道是最后兜底,不受它管。timeout 属性缺失按无穷大处理
-            # (保守方向:宁可跳过,不可按零耗时放行)。
+            # 建连和解析)时,按老莫 2026-12-05 的裁定「多给一次机会」——把
+            # 剩余预算当作这次尝试的超时继续试(只有声明 accepts_timeout_override
+            # 的通道支持单次缩短超时);不支持的照旧跳过。本地兜底不受预算管。
+            # timeout 属性缺失按无穷大处理(保守方向:宁可跳过,不可按零耗时放行)。
+            attempt_kwargs: dict = {}
             if chain_deadline is not None and getattr(provider, "kind", "remote") != "local":
                 budget_left = chain_deadline - self._clock()
                 provider_timeout = getattr(provider, "timeout", math.inf)
                 if budget_left < provider_timeout + 0.5:
-                    errors.append(
-                        f"{provider.name}: 远端链总预算只剩 {budget_left:.1f} 秒,"
-                        f"不够它的超时上限 {provider_timeout:.0f} 秒,跳过"
-                    )
-                    logger.warning("通道 %s 因远端链总预算被跳过: %s", provider.name, errors[-1])
-                    continue
+                    shortened = budget_left - 0.5
+                    if getattr(provider, "accepts_timeout_override", False) and shortened > 0:
+                        attempt_kwargs["timeout_override"] = shortened
+                    else:
+                        errors.append(
+                            f"{provider.name}: 远端链总预算只剩 {budget_left:.1f} 秒,"
+                            f"不够它的超时上限 {provider_timeout:.0f} 秒,跳过"
+                        )
+                        logger.warning("通道 %s 因远端链总预算被跳过: %s", provider.name, errors[-1])
+                        continue
             try:
-                vectors = provider.embed(texts)
+                vectors = provider.embed(texts, **attempt_kwargs)
                 if len(vectors) != len(texts):
                     raise RuntimeError(
                         f"通道 {provider.name} 返回 {len(vectors)} 条向量,与输入 {len(texts)} 条不符"

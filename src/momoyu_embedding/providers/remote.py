@@ -17,6 +17,9 @@ from momoyu_embedding.providers.base import EmbedVector, TransientEmbedError
 
 class RemoteProvider:
     kind = "remote"
+    # 声明支持「单次缩短超时」:远端链总预算不够整档超时时,服务会把剩余
+    # 预算当作这次尝试的超时传进来(裁定:多给一次机会),而不是直接跳过。
+    accepts_timeout_override = True
 
     def __init__(
         self,
@@ -56,12 +59,23 @@ class RemoteProvider:
             )
         return self._client
 
-    def embed(self, texts: list[str]) -> list[EmbedVector]:
+    def embed(
+        self,
+        texts: list[str],
+        *,
+        timeout_override: float | None = None,
+    ) -> list[EmbedVector]:
         # 连接失败、超时属于暂时性故障,等一等可能就好
+        request_kwargs: dict = {}
+        if timeout_override is not None:
+            # 单次覆盖超时;注意 httpx 的 timeout=None 意为「禁用超时」,
+            # 所以只在需要覆盖时传
+            request_kwargs["timeout"] = timeout_override
         try:
             resp = self._get_client().post(
                 f"{self.base_url}/embeddings",
                 json={"model": self.model, "input": texts},
+                **request_kwargs,
             )
         except httpx.TransportError as exc:
             raise TransientEmbedError(f"远端连接失败: {type(exc).__name__}: {exc}") from exc

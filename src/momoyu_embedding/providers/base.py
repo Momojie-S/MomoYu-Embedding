@@ -31,6 +31,11 @@ class EmbedProvider(Protocol):
     # 服务会按无穷大处理(宁可跳过,不可按零耗时放行)。
     timeout: float
 
+    # 可选能力(鸭子探测,不进协议):类属性声明 accepts_timeout_override = True
+    # 的通道,embed 额外接受 keyword 参数 timeout_override(秒),表示这一次
+    # 尝试最多等多久——远端链总预算不够整档超时时,服务靠它「多给一次机会」。
+    # 不声明的通道收不到这个参数,预算不够时照旧被跳过。
+
     def available(self) -> bool: ...
 
     def embed(self, texts: list[str]) -> list[EmbedVector]: ...

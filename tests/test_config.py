@@ -264,43 +264,41 @@ def test_remote_config_rejects_non_positive_timeout() -> None:
         RemoteConfig(name="x", base_url="https://x/v1", timeout_seconds=0)
 
 
-def test_build_service_rejects_remote_timeout_not_under_budget() -> None:
-    # 四审中-1:远端超时 + 0.5 ≥ 总预算的远端一次也轮不上,会静默走本地,
-    # 这种配置错误必须启动时报出来,不能放过去
-    bad = Settings(
-        _env_file=None,
-        remote_timeout_seconds=7.0,
-        remote_chain_budget_seconds=7.0,
-    )
-    with pytest.raises(ValueError) as exc_info:
-        build_service(bad)
-    message = str(exc_info.value)
-    assert "remote" in message and "预算" in message
+def test_build_service_warns_when_remote_timeout_fills_budget(caplog: pytest.LogCaptureFixture) -> None:
+    # 四审中-1 + 裁定「多一次机会」:超时 + 0.5 ≥ 预算的远端不报废,改为每次
+    # 以缩短的超时尝试,启动时告警提醒确认,不再拒绝启动
+    import logging
 
-    # 边界:恰好差 0.5 也算不够(起表到检查之间还有耗时),同样报错
-    edge = Settings(
+    tight = Settings(
         _env_file=None,
         remote_timeout_seconds=6.5,
         remote_chain_budget_seconds=7.0,
     )
-    with pytest.raises(ValueError):
-        build_service(edge)
+    with caplog.at_level(logging.WARNING, logger="momoyu_embedding"):
+        build_service(tight)
+    assert any("缩短的超时" in r.message for r in caplog.records)
 
-    # 调大预算后放行
-    ok = Settings(
+    # 预算宽裕(超时 + 0.5 < 预算):不告警
+    caplog.clear()
+    roomy = Settings(
         _env_file=None,
         remote_timeout_seconds=6.5,
-        remote_chain_budget_seconds=8.0,
+        remote_chain_budget_seconds=9.0,
     )
-    build_service(ok)
+    with caplog.at_level(logging.WARNING, logger="momoyu_embedding"):
+        build_service(roomy)
+    assert not any("缩短的超时" in r.message for r in caplog.records)
 
-    # 预算 0 = 关闭,不校验
+    # 预算 0 = 关闭:不校验也不告警
+    caplog.clear()
     off = Settings(
         _env_file=None,
         remote_timeout_seconds=9.0,
         remote_chain_budget_seconds=0,
     )
-    build_service(off)
+    with caplog.at_level(logging.WARNING, logger="momoyu_embedding"):
+        build_service(off)
+    assert not any("缩短的超时" in r.message for r in caplog.records)
 
 
 def test_cooldown_rejects_inf_and_nan() -> None:

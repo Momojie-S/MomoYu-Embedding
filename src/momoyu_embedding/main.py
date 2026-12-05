@@ -62,8 +62,9 @@ def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider 
     if unused:
         # 配置了却没排进顺序的通道不会被调用;不提醒的话,看 /healthz 会误以为它在值班。
         logger.warning("这些通道配置了但没排进 provider_order,不会被调用: %s", ", ".join(unused))
-    # 四审中-1:预算只在开试前看一眼,「远端超时 + 0.5 秒余量 ≥ 总预算」的远端
-    # 一次也轮不上,还会静默走本地——这种配置错误必须在启动时就报出来。
+    # 四审中-1 + 老莫裁定「多给一次机会」:「远端超时 + 0.5 秒余量 ≥ 总预算」
+    # 的远端不会报废,而是每次都以缩短的超时(预算减 0.5 秒)尝试;但这不一定
+    # 是配的人想要的,启动时提醒一声。
     budget = cfg.remote_chain_budget_seconds
     if budget > 0:
         for name in order:
@@ -72,10 +73,15 @@ def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider 
                 continue  # 本地兜底不受预算管
             timeout = getattr(provider, "timeout", None)
             if timeout is not None and timeout + 0.5 >= budget:
-                raise ValueError(
-                    f"远端 {name} 的超时 {timeout} 秒(+0.5 秒余量)不小于远端链总预算 "
-                    f"{budget} 秒,它永远不会被尝试。调大 REMOTE_CHAIN_BUDGET_SECONDS,"
-                    "或调小该远端的 timeout_seconds"
+                logger.warning(
+                    "远端 %s 的超时 %s 秒(+0.5 秒余量)不小于远端链总预算 %s 秒:"
+                    "它每次都会以缩短的超时(最多 %.1f 秒)尝试。确认这符合预期;"
+                    "调大 REMOTE_CHAIN_BUDGET_SECONDS 或调小该远端的 timeout_seconds "
+                    "可获得完整超时",
+                    name,
+                    timeout,
+                    budget,
+                    budget - 0.5,
                 )
     service = EmbedService(
         [providers[name] for name in order],
