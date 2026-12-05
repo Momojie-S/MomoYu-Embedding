@@ -108,3 +108,17 @@ def test_build_service_rejects_remote_named_local() -> None:
         build_service(cfg)
 
     assert "重复" in str(exc_info.value)
+
+
+def test_build_service_with_keyless_remote() -> None:
+    # OVHcloud 匿名档:不配 key,声明 requires_api_key=False 即可用
+    cfg = Settings(
+        _env_file=None,
+        provider_order="ovh,local",
+        remotes=[RemoteConfig(name="ovh", base_url="https://ovh.example/v1", requires_api_key=False)],
+    )
+
+    service, table = build_service(cfg)
+
+    assert service.provider_names == ["ovh", "local"]
+    assert table["ovh"].available() is True

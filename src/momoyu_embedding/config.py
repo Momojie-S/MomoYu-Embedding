@@ -22,6 +22,9 @@ class RemoteConfig(BaseModel):
     name: str
     base_url: str
     api_key: str = ""
+    # 允许匿名调用的远端(如 OVHcloud AI Endpoints 免 key 档)设为 False:
+    # available() 不再要求配了 key 才算可用。
+    requires_api_key: bool = True
     model: str = "BAAI/bge-m3"
     timeout_seconds: float = 15.0
 

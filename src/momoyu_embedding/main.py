@@ -35,6 +35,7 @@ def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider 
             model=remote_cfg.model,
             timeout_seconds=remote_cfg.timeout_seconds,
             name=remote_cfg.name,
+            requires_api_key=remote_cfg.requires_api_key,
         )
     order = [name.strip() for name in cfg.provider_order.split(",") if name.strip()]
     unknown = [name for name in order if name not in providers]

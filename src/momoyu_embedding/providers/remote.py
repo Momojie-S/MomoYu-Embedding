@@ -21,6 +21,7 @@ class RemoteProvider:
         timeout_seconds: float = 15.0,
         *,
         name: str = "remote",
+        requires_api_key: bool = True,
         transport: httpx.Transport | None = None,
     ) -> None:
         self.name = name
@@ -28,17 +29,22 @@ class RemoteProvider:
         self.model = model
         self._api_key = api_key
         self._timeout = timeout_seconds
+        self._requires_api_key = requires_api_key
         # transport 只给测试注入 MockTransport 用,生产恒为 None(httpx 自建连接池)。
         self._transport = transport
         self._client: httpx.Client | None = None
 
     def available(self) -> bool:
-        return bool(self._api_key)
+        # 声明免 key 的远端(如 OVHcloud 匿名档)没有 key 也算可用。
+        return bool(self._api_key) or not self._requires_api_key
 
     def _get_client(self) -> httpx.Client:
         if self._client is None:
+            headers = {}
+            if self._api_key:  # 免 key 通道不发认证头,免得空的 Bearer 被严格端点拒收
+                headers["Authorization"] = f"Bearer {self._api_key}"
             self._client = httpx.Client(
-                headers={"Authorization": f"Bearer {self._api_key}"},
+                headers=headers,
                 timeout=self._timeout,
                 transport=self._transport,
             )

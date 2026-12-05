@@ -86,3 +86,26 @@ def test_available_depends_on_key() -> None:
 
     assert with_key.available() is True
     assert without_key.available() is False
+
+
+def test_keyless_provider_available_and_sends_no_auth() -> None:
+    # OVHcloud 匿名档:requires_api_key=False 时空 key 也算可用,且不发认证头
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0]}]})
+
+    provider = RemoteProvider(
+        base_url="https://x/v1",
+        api_key="",
+        model="BAAI/bge-m3",
+        requires_api_key=False,
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert provider.available() is True
+
+    provider.embed(["你好"])
+
+    assert "authorization" not in captured[0].headers
