@@ -25,6 +25,7 @@ def unload_check_interval(idle_seconds: int) -> float:
 
 class LocalProvider:
     name = "local"
+    kind = "local"  # 服务靠它区分「本地兜底不受远端链总预算管」
 
     def __init__(self, model: str, idle_unload_seconds: int = 0) -> None:
         self.model = model

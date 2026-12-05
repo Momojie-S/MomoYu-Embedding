@@ -83,6 +83,9 @@ def test_idle_unload_really_frees_memory() -> None:
     provider.embed(["你好"])
     wr = weakref.ref(provider._st_model)
     age_last_used(provider, seconds=9999)
+    # 先跑一轮完整回收,把替身推进老年代:实现的 gc.collect 必须是全代的
+    # 才收得掉它,「只收新生代」的假释放变异会被抓住(三审 L1)。
+    gc.collect()
 
     # 禁掉自动垃圾回收:断言能否通过完全取决于实现自己的 gc.collect,
     # 否则解释器恰好跑了一轮回收会把没实现释放的变异放过(复审 H1)。

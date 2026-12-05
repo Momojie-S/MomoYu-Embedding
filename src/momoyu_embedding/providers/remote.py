@@ -1,11 +1,14 @@
 """远端通道:调用 OpenAI 兼容的 /v1/embeddings 接口(默认硅基流动)。
 
 默认模型 BAAI/bge-m3 与本地通道相同,保证两端向量落在同一个空间。
-限流(429)、超时、服务不可用都按异常抛出,由上层降级到下一个通道。
-可以配任意多个实例(每个有 own 名字),排进 PROVIDER_ORDER 里。
+超时、连接失败、限流(429/408)、服务不可用(5xx)以及 200 但响应体不可用
+都按暂时性故障抛出,由上层冷却并降级到下一个通道。
+可以配任意多个实例(每个有自己的名字),排进 PROVIDER_ORDER 里。
 """
 
 from __future__ import annotations
+
+import math
 
 import httpx
 
@@ -13,12 +16,14 @@ from momoyu_embedding.providers.base import EmbedVector, TransientEmbedError
 
 
 class RemoteProvider:
+    kind = "remote"
+
     def __init__(
         self,
         base_url: str,
         api_key: str,
         model: str,
-        timeout_seconds: float = 15.0,
+        timeout_seconds: float = 5.0,
         *,
         name: str = "remote",
         requires_api_key: bool = True,
@@ -28,7 +33,8 @@ class RemoteProvider:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self._api_key = (api_key or "").strip()  # 纯空白的 key 等于没配
-        self._timeout = timeout_seconds
+        # 公开出来:上层算远端链总预算时,要知道这个远端最多等多久。
+        self.timeout = timeout_seconds
         self._requires_api_key = requires_api_key
         # transport 只给测试注入 MockTransport 用,生产恒为 None(httpx 自建连接池)。
         self._transport = transport
@@ -45,7 +51,7 @@ class RemoteProvider:
                 headers["Authorization"] = f"Bearer {self._api_key}"
             self._client = httpx.Client(
                 headers=headers,
-                timeout=self._timeout,
+                timeout=self.timeout,
                 transport=self._transport,
             )
         return self._client
@@ -72,9 +78,37 @@ class RemoteProvider:
             payload = resp.json()
             data = sorted(payload["data"], key=lambda item: item["index"])
             vectors = [item["embedding"] for item in data]
+            indexes = [item["index"] for item in data]
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise TransientEmbedError(f"远端返回了不可用的响应体: {type(exc).__name__}: {exc}") from exc
+        self._validate_vectors(vectors, indexes)
         return vectors
+
+    @staticmethod
+    def _validate_vectors(vectors: list, indexes: list) -> None:
+        # 形状对了值也可能是坏的:上游故障时会吐出 null、NaN 或维度不齐的半截向量。
+        # 坏向量混进检索库会长期污染结果,这里逐条校验,不合格按暂时性故障
+        # 让上层冷却降级。
+        def _bad(msg: str) -> TransientEmbedError:
+            return TransientEmbedError(f"远端返回的向量不合格: {msg}")
+
+        if any(isinstance(i, bool) or not isinstance(i, int) for i in indexes):
+            raise _bad("index 不是整数")
+        if len(set(indexes)) != len(indexes):
+            raise _bad("index 有重复,与输入的对应关系不可信")
+        dim: int | None = None
+        for pos, vec in enumerate(vectors):
+            if not isinstance(vec, list) or not vec:
+                raise _bad(f"第 {pos} 条不是非空列表")
+            for value in vec:
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise _bad(f"第 {pos} 条含非数值元素")
+                if math.isinf(value) or math.isnan(value):
+                    raise _bad(f"第 {pos} 条含 Inf/NaN")
+            if dim is None:
+                dim = len(vec)
+            elif len(vec) != dim:
+                raise _bad(f"维度不一致: 第 0 条 {dim} 维,第 {pos} 条 {len(vec)} 维")
 
     def close(self) -> None:
         if self._client is not None:

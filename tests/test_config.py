@@ -148,12 +148,51 @@ def test_build_service_wires_cooldown_and_idle_unload() -> None:
 
 
 def test_build_service_wires_remote_timeout() -> None:
-    # 复审 H2 的配套:超时接线也要有测试锁定
+    # 复审 H2 的配套:超时接线也要有测试锁定(timeout 已公开,供链总预算读取)
     cfg = Settings(_env_file=None, remote_timeout_seconds=3.5)
 
     _, table = build_service(cfg)
 
-    assert table["remote"]._timeout == 3.5
+    assert table["remote"].timeout == 3.5
+
+
+def test_chain_budget_default_and_wiring() -> None:
+    # 三审 M1:远端链总预算默认 7 秒(给调用方 10 秒预算留出本地推理时间),
+    # 且必须真的接到服务上——审查抓到过「配置了但没接线」的假通过
+    cfg = Settings(_env_file=None)
+    assert cfg.remote_chain_budget_seconds == 7.0
+
+    service, _ = build_service(cfg)
+    assert service._chain_budget == 7.0
+
+    service2, _ = build_service(Settings(_env_file=None, remote_chain_budget_seconds=3.25))
+    assert service2._chain_budget == 3.25
+
+
+def test_timeouts_and_budget_reject_inf_and_nan() -> None:
+    # inf/nan 溜进超时或预算的话,「剩的不够就跳过」的比较永远不成立,预算形同虚设
+    for bad in (float("inf"), float("-inf"), float("nan")):
+        with pytest.raises(ValueError):
+            RemoteConfig(name="x", base_url="https://x/v1", timeout_seconds=bad)
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, remote_timeout_seconds=bad)
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, remote_chain_budget_seconds=bad)
+
+
+def test_chain_budget_rejects_negative() -> None:
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, remote_chain_budget_seconds=-1)
+
+
+def test_providers_expose_kind_for_chain_budget() -> None:
+    # 服务靠 kind 区分「本地兜底不受远端链预算管」;两个实现都不能漏这个属性
+    cfg = Settings(_env_file=None, provider_order="remote,local", remote_api_key="sk-x")
+
+    _, table = build_service(cfg)
+
+    assert table["local"].kind == "local"
+    assert table["remote"].kind == "remote"
 
 
 def test_model_mismatch_warns_only_for_comparable_local_ids(caplog: pytest.LogCaptureFixture) -> None:
@@ -178,6 +217,17 @@ def test_model_mismatch_warns_only_for_comparable_local_ids(caplog: pytest.LogCa
     )
     with caplog.at_level(logging.WARNING, logger="momoyu_embedding"):
         build_service(cfg2)
+    assert not any("不在同一空间" in r.message for r in caplog.records)
+
+    # 两边模型完全一致:更不该告警
+    caplog.clear()
+    cfg3 = Settings(
+        _env_file=None,
+        local_model="BAAI/bge-m3",
+        remote_model="BAAI/bge-m3",
+    )
+    with caplog.at_level(logging.WARNING, logger="momoyu_embedding"):
+        build_service(cfg3)
     assert not any("不在同一空间" in r.message for r in caplog.records)
 
 

@@ -20,10 +20,19 @@ class FakeProvider:
     error 抛出时 attempts 也会 +1——先计数再抛错,尝试过就是尝试过。
     """
 
-    def __init__(self, name: str, *, available: bool = True, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        *,
+        available: bool = True,
+        error: Exception | None = None,
+        kind: str = "remote",
+    ) -> None:
         self.name = name
         self._available = available
         self._error = error
+        self.kind = kind
+        self.timeout = 0.0
         self.attempts = 0
         self.calls: list[list[str]] = []
 
@@ -213,3 +222,121 @@ def test_cooldown_reason_shown_when_all_fail() -> None:
 
     assert "冷却" in str(exc_info.value)
     assert "remote-b" in str(exc_info.value)
+
+
+# --- 远端链总预算(三审 M1) ---
+
+
+class BudgetConsumingProvider(FakeProvider):
+    """embed 时把时钟拨快,模拟一次耗时的尝试(总预算靠时钟算账)。"""
+
+    def __init__(self, name: str, *, cost_seconds: float, **kwargs) -> None:
+        super().__init__(name, **kwargs)
+        self._cost = cost_seconds
+        self._state: dict[str, float] = {"now": 0.0}
+
+    def bind(self, state: dict[str, float]) -> "BudgetConsumingProvider":
+        self._state = state
+        return self
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self.attempts += 1
+        self._state["now"] += self._cost
+        if self._error is not None:
+            raise self._error
+        self.calls.append(texts)
+        return [[3.0, 4.0] for _ in texts]
+
+
+def test_chain_budget_skips_remote_that_cannot_finish_in_time() -> None:
+    """第一个远端失败耗掉大半预算后,剩下的时间不够第二个远端等超时,直接跳过。"""
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    first = BudgetConsumingProvider(
+        "remote-a", cost_seconds=6.0, error=TransientEmbedError("503")
+    ).bind(state)
+    first.timeout = 5.0
+    second = FakeProvider("remote-b")
+    second.timeout = 5.0
+    local = FakeProvider("local", kind="local")
+    service = EmbedService(
+        [first, second, local],
+        clock=clock,
+        remote_chain_budget_seconds=7.0,
+    )
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "local"
+    assert first.attempts == 1   # 试过:失败本身耗掉 6 秒
+    assert second.attempts == 0  # 剩 1 秒 < 5 + 0.5 开销余量,不开注定超时的一枪
+
+
+def test_chain_budget_zero_tries_every_remote() -> None:
+    """预算 0 = 关闭:远端再慢也逐个试到底(和没有预算时一个行为)。"""
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    first = BudgetConsumingProvider(
+        "remote-a", cost_seconds=100.0, error=TransientEmbedError("503")
+    ).bind(state)
+    second = FakeProvider("remote-b")
+    local = FakeProvider("local", kind="local")
+    service = EmbedService([first, second, local], clock=clock)  # 默认预算 0
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "remote-b"
+    assert first.attempts == 1 and second.attempts == 1
+
+
+def test_chain_budget_never_blocks_local_fallback() -> None:
+    """预算耗光后本地兜底照样试:它不受远端链总预算管。"""
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    first = BudgetConsumingProvider(
+        "remote-a", cost_seconds=6.9, error=TransientEmbedError("503")
+    ).bind(state)
+    local = FakeProvider("local", kind="local")
+    local.timeout = 30.0  # 本地再慢也要试到底
+    service = EmbedService([first, local], clock=clock, remote_chain_budget_seconds=7.0)
+
+    _, channel = service.embed(["你好"])
+
+    assert channel == "local"
+    assert local.attempts == 1
+
+
+def test_budget_skip_reason_shown_when_all_fail() -> None:
+    """全部走不通时,「因预算跳过」的通道也要写明原因,排查不抓瞎。"""
+    state = {"now": 0.0}
+
+    def clock() -> float:
+        return state["now"]
+
+    first = BudgetConsumingProvider(
+        "remote-a", cost_seconds=6.0, error=TransientEmbedError("503")
+    ).bind(state)
+    second = FakeProvider("remote-b")
+    second.timeout = 5.0
+    local = FakeProvider("local", kind="local", available=False)
+    service = EmbedService(
+        [first, second, local],
+        clock=clock,
+        cooldown_seconds=0,
+        remote_chain_budget_seconds=7.0,
+    )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        service.embed(["你好"])
+
+    message = str(exc_info.value)
+    assert "remote-b" in message and "预算" in message

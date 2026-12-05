@@ -62,7 +62,11 @@ def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider 
     if unused:
         # 配置了却没排进顺序的通道不会被调用;不提醒的话,看 /healthz 会误以为它在值班。
         logger.warning("这些通道配置了但没排进 provider_order,不会被调用: %s", ", ".join(unused))
-    service = EmbedService([providers[name] for name in order], cooldown_seconds=cfg.provider_cooldown_seconds)
+    service = EmbedService(
+        [providers[name] for name in order],
+        cooldown_seconds=cfg.provider_cooldown_seconds,
+        remote_chain_budget_seconds=cfg.remote_chain_budget_seconds,
+    )
     return service, providers
 
 

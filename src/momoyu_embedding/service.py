@@ -6,6 +6,9 @@
 失败冷却:某通道发生暂时性故障(超时、连接失败、限流、5xx)后的一小段时间里,
 后续请求直接跳过它——免得远端挂掉时每个请求都先白等一次超时才落到兜底。
 4xx 拒收这类「等也没用」的错误不触发冷却;冷却过后第一次成功即解除。
+
+远端链总预算:一条请求里所有远端通道合计最多等这么多秒(本地兜底不受限)。
+这样远端数量再怎么加,「远端全挂落本地」的耗时都有上界,不会顶穿调用方的预算。
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ class EmbedService:
         providers: list[EmbedProvider],
         cooldown_seconds: float = 0.0,
         clock: Callable[[], float] | None = None,
+        remote_chain_budget_seconds: float = 0.0,
     ) -> None:
         if not providers:
             raise ValueError("至少要配置一个 provider")
@@ -43,6 +47,8 @@ class EmbedService:
         self._clock = clock or time.monotonic
         # 通道名 -> 冷却截止时刻(monotonic);只在 cooldown_seconds > 0 时维护。
         self._cooldown_until: dict[str, float] = {}
+        # 远端链总预算(秒);0 = 关闭,逐个远端试到底不看表。
+        self._chain_budget = remote_chain_budget_seconds
 
     @property
     def provider_names(self) -> list[str]:
@@ -58,10 +64,15 @@ class EmbedService:
     def embed(self, texts: list[str]) -> tuple[list[EmbedVector], str]:
         """返回 (向量列表, 实际使用的通道名)。
 
-        通道按配置顺序尝试:当前通道不可用或在冷却就跳过,调用失败也切下一个;
-        全部失败时抛 RuntimeError,附带每个通道的失败原因。
+        通道按配置顺序尝试:当前通道不可用、在冷却,或远端链预算不够等它
+        超时,就跳过;调用失败也切下一个。全部失败时抛 RuntimeError,
+        附带每个通道的失败原因。
         """
         errors: list[str] = []
+        # 总预算从第一个通道开试前起表,一条请求一份额度。
+        chain_deadline = (
+            self._clock() + self._chain_budget if self._chain_budget > 0 else None
+        )
         for provider in self._providers:
             if not provider.available():
                 errors.append(f"{provider.name}: 不可用(未配置或已熔断)")
@@ -70,6 +81,18 @@ class EmbedService:
             if remaining > 0.0:
                 errors.append(f"{provider.name}: 失败冷却中,还剩 {remaining:.0f} 秒")
                 continue
+            # 远端链总预算:剩的时间不够这个远端的超时上限(加 0.5 秒余量给
+            # 建连和解析)就别开这一枪——开了也注定超时,白白顶穿调用方预算。
+            # 本地通道是最后兜底,不受它管。
+            if chain_deadline is not None and getattr(provider, "kind", "remote") != "local":
+                budget_left = chain_deadline - self._clock()
+                provider_timeout = getattr(provider, "timeout", 0.0)
+                if budget_left < provider_timeout + 0.5:
+                    errors.append(
+                        f"{provider.name}: 远端链总预算只剩 {budget_left:.1f} 秒,"
+                        f"不够它的超时上限 {provider_timeout:.0f} 秒,跳过"
+                    )
+                    continue
             try:
                 vectors = provider.embed(texts)
                 if len(vectors) != len(texts):

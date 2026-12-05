@@ -14,7 +14,8 @@ EmbedVector = list[float]
 
 
 class TransientEmbedError(RuntimeError):
-    """通道的暂时性故障:超时、连接失败、限流(429)、服务端错误(5xx)。
+    """通道的暂时性故障:超时、连接失败、限流(429)、请求超时(408)、服务端
+    错误(5xx),以及 200 但响应体不可用(不是 JSON、缺 data、向量值损坏)。
 
     这类错误等一等可能就好了,上层 EmbedService 会借此让通道冷却一阵子;
     其他异常(比如 4xx 拒收、返回条数不符)不属于此类,不触发冷却。
@@ -24,6 +25,8 @@ class TransientEmbedError(RuntimeError):
 class EmbedProvider(Protocol):
     name: str
     model: str
+    # 通道种类:local 不受远端链总预算约束(它是最后的兜底),remote 受。
+    kind: str
 
     def available(self) -> bool: ...
 

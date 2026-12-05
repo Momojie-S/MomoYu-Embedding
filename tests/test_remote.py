@@ -163,3 +163,91 @@ def test_keyless_provider_available_and_sends_no_auth() -> None:
     provider.embed(["你好"])
 
     assert "authorization" not in captured[0].headers
+
+
+def test_default_timeout_is_public_and_fits_caller_budget() -> None:
+    # 三审 L6:构造默认 5 秒;timeout 公开出来,上层算远端链总预算要用它
+    provider = RemoteProvider(base_url="https://x/v1", api_key="k", model="m")
+
+    assert provider.timeout == 5.0
+
+
+# --- 200 但向量值不合格(三审 M2):坏向量不能混进检索库 ---
+
+
+def test_null_embedding_is_transient() -> None:
+    payload = {"data": [{"index": 0, "embedding": None}]}
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_non_numeric_embedding_values_are_transient() -> None:
+    payload = {"data": [{"index": 0, "embedding": [0.1, "oops"]}]}
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_nan_and_inf_values_are_transient(literal: str) -> None:
+    # httpx 的 json= 按严格 JSON 拒收 NaN/Inf,手工拼非严格体(远端故障时真会这么吐,
+    # Python 的 json 解析器默认也认这些字面量)
+    body = '{"data": [{"index": 0, "embedding": [0.1, %s]}]}' % literal
+    provider, _ = make_provider(lambda request: httpx.Response(200, content=body.encode()))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_boolean_values_are_transient() -> None:
+    # bool 是 int 的子类,True/False 混进向量照样算坏数据
+    payload = {"data": [{"index": 0, "embedding": [True, 0.1]}]}
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_empty_embedding_is_transient() -> None:
+    payload = {"data": [{"index": 0, "embedding": []}]}
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_dimension_mismatch_is_transient() -> None:
+    payload = {
+        "data": [
+            {"index": 0, "embedding": [1.0, 0.0]},
+            {"index": 1, "embedding": [1.0, 0.0, 0.0]},
+        ]
+    }
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["一", "二"])
+
+
+def test_duplicate_index_is_transient() -> None:
+    payload = {
+        "data": [
+            {"index": 0, "embedding": [1.0]},
+            {"index": 0, "embedding": [0.0]},
+        ]
+    }
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["一", "二"])
+
+
+def test_non_integer_index_is_transient() -> None:
+    payload = {"data": [{"index": "0", "embedding": [1.0]}]}
+    provider, _ = make_provider(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])

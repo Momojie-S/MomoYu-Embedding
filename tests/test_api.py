@@ -98,6 +98,10 @@ def test_shutdown_stops_idle_unload_thread(monkeypatch: pytest.MonkeyPatch) -> N
     # 复审 L3:退出时要真的停掉本地通道的卸载线程,别只靠 daemon 兜底
     import threading
 
+    # 万一运行环境配了 PRELOAD_LOCAL,lifespan 会对替身做预加载然后炸掉;
+    # 本测试只看收尾,把预加载钉死为关(三审 L2)
+    monkeypatch.setattr(main_module.settings, "preload_local", False)
+
     stop_event = threading.Event()
     stopped = {"called": False}
 
