@@ -27,8 +27,17 @@ def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider 
         "local": LocalProvider(cfg.local_model, idle_unload_seconds=cfg.local_idle_unload_seconds),
     }
     for remote_cfg in cfg.resolved_remotes():
+        if not remote_cfg.name.strip():
+            raise ValueError("远端通道名不能是空白")
         if remote_cfg.name == "local" or remote_cfg.name in providers:
             raise ValueError(f"通道名 {remote_cfg.name!r} 重复(local 和每个远端的名字都必须唯一)")
+        if remote_cfg.model != cfg.local_model:
+            logger.warning(
+                "远端 %s 的模型 (%s) 与本地 (%s) 不同:两边向量不在同一空间,切换时向量库不兼容",
+                remote_cfg.name,
+                remote_cfg.model,
+                cfg.local_model,
+            )
         providers[remote_cfg.name] = RemoteProvider(
             base_url=remote_cfg.base_url,
             api_key=remote_cfg.api_key,
@@ -41,6 +50,13 @@ def build_service(cfg: Settings) -> tuple[EmbedService, dict[str, LocalProvider 
     unknown = [name for name in order if name not in providers]
     if unknown:
         raise ValueError(f"provider_order 里出现了未知的通道名: {unknown},可选: {', '.join(sorted(providers))}")
+    duplicated = sorted({name for name in order if order.count(name) > 1})
+    if duplicated:
+        raise ValueError(f"provider_order 里重复出现了通道名: {duplicated},每个通道只能出现一次")
+    unused = sorted(set(providers) - set(order))
+    if unused:
+        # 配置了却没排进顺序的通道不会被调用;不提醒的话,看 /healthz 会误以为它在值班。
+        logger.warning("这些通道配置了但没排进 provider_order,不会被调用: %s", ", ".join(unused))
     service = EmbedService([providers[name] for name in order], cooldown_seconds=cfg.provider_cooldown_seconds)
     return service, providers
 
@@ -64,6 +80,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     for provider in provider_table.values():
         if isinstance(provider, RemoteProvider):
             provider.close()
+        elif isinstance(provider, LocalProvider):
+            provider.shutdown()
 
 
 app = FastAPI(title="MomoYu-Embedding", version="0.1.0", lifespan=lifespan)
@@ -144,6 +162,8 @@ def healthz() -> dict:
             "kind": "local" if isinstance(provider, LocalProvider) else "remote",
             "available": provider.available(),
             "model": provider.model,
+            "in_order": name in service.provider_names,  # 配了但没排进顺序的通道不会被调用
+            "cooldown_remaining_sec": round(service.cooldown_remaining(name)),
         }
         if isinstance(provider, LocalProvider):
             entry["loaded"] = provider.is_loaded

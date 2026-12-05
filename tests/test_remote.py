@@ -8,6 +8,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from momoyu_embedding.providers.base import TransientEmbedError
 from momoyu_embedding.providers.remote import RemoteProvider
 
 
@@ -73,10 +74,30 @@ def test_base_url_trailing_slash_is_normalized() -> None:
 
 
 @pytest.mark.parametrize("status", [429, 500, 503])
-def test_http_errors_raise(status: int) -> None:
+def test_server_side_and_rate_limit_errors_are_transient(status: int) -> None:
     provider, _ = make_provider(lambda request: httpx.Response(status, json={"error": "x"}))
 
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(TransientEmbedError):
+        provider.embed(["你好"])
+
+
+def test_client_error_is_not_transient() -> None:
+    # 4xx 拒收(比如这批输入超长):等也没有用,不该触发冷却
+    provider, _ = make_provider(lambda request: httpx.Response(400, json={"error": "bad input"}))
+
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        provider.embed(["你好"])
+
+    assert not isinstance(exc_info.value, TransientEmbedError)
+
+
+def test_connection_failures_are_transient() -> None:
+    def broken(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("网络不通", request=_request)
+
+    provider, _ = make_provider(broken)
+
+    with pytest.raises(TransientEmbedError):
         provider.embed(["你好"])
 
 

@@ -8,7 +8,7 @@ MomoYu 系列的嵌入(embedding)公共服务。把文本变成向量,供 MomoYu
 
 - **云端通道**:硅基流动 API(OpenAI 兼容,`BAAI/bge-m3`)。官方定价页将其标为免费——自 2024 年该平台上线 embedding 系列起持续免费至今,但平台保留调整权,并无书面永久承诺;个人量级远在免费档限流(RPM 2000–10000 / TPM 50万–1000万)之下。以后找到其他免费云端,加进 `REMOTES` 即可(见下文「加一个新云端」)
 - **本地通道**:sentence-transformers 加载 HuggingFace 原版权重,CPU 推理(约 2.5GB 内存,无 GPU 需求)。数据不出机器;云端故障时自动顶上,空闲一段时间自动卸载释放内存
-- 某通道调用失败后进入短冷却,冷却期内请求直接走下一个通道,不反复撞墙;成功即解除
+- 某通道发生**暂时性故障**(超时、连接失败、限流、5xx)后进入冷却,冷却期内请求直接走下一个通道,不反复撞墙;4xx 拒收这类等也没用的错误不冷却;冷却过后第一次成功即解除。默认 150 秒,刻意长于调用方(MomoYu-Soul)自己的 120 秒冷却,避免「每次都先撞一次远端超时」的死循环
 - 所有输出统一做 L2 归一化,检索端用内积/余弦都可以
 
 服务对外暴露 OpenAI 兼容的 `POST /v1/embeddings`,调用方永远只调这一个地址。
@@ -34,7 +34,7 @@ echo MOMOYU_EMBED_REMOTE_API_KEY=sk-xxx > .env
 $env:HF_ENDPOINT='https://hf-mirror.com'; uv run momoyu-embed
 ```
 
-要消除本地通道首次请求的冷启动(启动时就加载模型):
+要消除本地通道首次请求的冷启动(启动时就加载模型;空闲卸载仍会在闲置后生效,届时内存换回冷启动):
 
 ```powershell
 $env:MOMOYU_EMBED_PRELOAD_LOCAL='true'; uv run momoyu-embed
@@ -61,8 +61,8 @@ curl http://127.0.0.1:21010/v1/embeddings `
   "status": "ok",
   "provider_order": ["remote", "local"],
   "providers": {
-    "remote": { "kind": "remote", "available": true, "model": "BAAI/bge-m3" },
-    "local": { "kind": "local", "available": true, "loaded": false, "model": "BAAI/bge-m3" }
+    "remote": { "kind": "remote", "available": true, "model": "BAAI/bge-m3", "in_order": true, "cooldown_remaining_sec": 0 },
+    "local": { "kind": "local", "available": true, "loaded": false, "model": "D:\\code\\models\\bge-m3", "in_order": true, "cooldown_remaining_sec": 0 }
   }
 }
 ```
@@ -78,7 +78,7 @@ curl http://127.0.0.1:21010/v1/embeddings `
 | `LOCAL_MODEL` | `BAAI/bge-m3` | 本地模型;**改动需与远端同步,否则向量不互通** |
 | `PRELOAD_LOCAL` | `false` | 启动时预加载本地模型 |
 | `LOCAL_IDLE_UNLOAD_SECONDS` | `1800` | 本地模型空闲多少秒后卸载释放内存;`0` = 永不卸载 |
-| `PROVIDER_COOLDOWN_SECONDS` | `60` | 通道失败后的冷却秒数,期间直接跳过;`0` = 关闭 |
+| `PROVIDER_COOLDOWN_SECONDS` | `150` | 通道暂时性故障(超时/连接失败/限流/5xx)后的冷却秒数,期间直接跳过;`0` = 关闭 |
 | `REMOTES` | 空 | 远端列表,JSON 数组,每项 `{"name","base_url","api_key","model","timeout_seconds"}`;配置后忽略下面的平铺变量 |
 | `REMOTE_BASE_URL` | `https://api.siliconflow.cn/v1` | 单远端写法的地址(通道名固定 `remote`) |
 | `REMOTE_API_KEY` | 空 | 未配置则该远端通道视为不可用 |

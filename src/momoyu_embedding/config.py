@@ -12,21 +12,21 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class RemoteConfig(BaseModel):
     """一个远端通道的定义。name 会出现在 PROVIDER_ORDER 和 /healthz 里。"""
 
-    name: str
+    name: str = Field(min_length=1)
     base_url: str
     api_key: str = ""
     # 允许匿名调用的远端(如 OVHcloud AI Endpoints 免 key 档)设为 False:
     # available() 不再要求配了 key 才算可用。
     requires_api_key: bool = True
     model: str = "BAAI/bge-m3"
-    timeout_seconds: float = 15.0
+    timeout_seconds: float = Field(default=15.0, gt=0)
 
 
 class Settings(BaseSettings):
@@ -58,9 +58,12 @@ class Settings(BaseSettings):
     local_idle_unload_seconds: int = 1800
 
     # --- 失败冷却 ---
-    # 某通道调用失败后,这么多秒内的请求直接跳过它,不再白等一次失败
-    # (比如远端挂了,免得每个请求都先耗一次超时);成功会立即解除。0 = 关闭。
-    provider_cooldown_seconds: float = 60.0
+    # 某通道发生暂时性故障(超时/连接失败/限流/5xx)后,这么多秒内的请求直接跳过
+    # 它,不再白等一次失败;冷却过后第一次成功即解除。0 = 关闭。
+    # 默认 150 要盖过调用方(MomoYu-Soul)自己的 120 秒冷却:调用方冷却结束再来
+    # 请求时,远端的冷却还没结束,请求直接落到已热身的本地通道,不会形成
+    # 「每次都先撞一次远端超时」的死循环。
+    provider_cooldown_seconds: float = 150.0
 
     # --- 远端通道(OpenAI 兼容) ---
     # 多远端列表:以后找到新的免费云端,在这里加一项、把名字排进 PROVIDER_ORDER 即可。

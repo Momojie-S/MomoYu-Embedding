@@ -1,7 +1,7 @@
 [project]
 name = "momoyu-embedding"
 version = "0.1.0"
-description = "MomoYu 系列的嵌入公共服务:本地 bge-m3 为主力,远端 API 兜底,双通道同模型向量互通"
+description = "MomoYu 系列的嵌入公共服务:云端优先多通道,本地 bge-m3 兜底,同模型向量互通"
 readme = "README.md"
 authors = [
     { name = "DoctorReid", email = "doctorreid2024@outlook.com" }

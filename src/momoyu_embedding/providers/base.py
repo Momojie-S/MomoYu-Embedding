@@ -13,6 +13,14 @@ from typing import Protocol
 EmbedVector = list[float]
 
 
+class TransientEmbedError(RuntimeError):
+    """通道的暂时性故障:超时、连接失败、限流(429)、服务端错误(5xx)。
+
+    这类错误等一等可能就好了,上层 EmbedService 会借此让通道冷却一阵子;
+    其他异常(比如 4xx 拒收、返回条数不符)不属于此类,不触发冷却。
+    """
+
+
 class EmbedProvider(Protocol):
     name: str
     model: str

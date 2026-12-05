@@ -16,6 +16,9 @@ from momoyu_embedding.main import app
 class FakeService:
     provider_names = ["local"]
 
+    def cooldown_remaining(self, name: str) -> float:
+        return 0.0
+
     def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
         self.last_texts = texts
         return [[1.0, 0.0] for _ in texts], "local"
@@ -77,11 +80,15 @@ def test_healthz_shape(client: TestClient) -> None:
     body = resp.json()
     assert body["status"] == "ok"
     assert "provider_order" in body
-    assert "local" in body["providers"] and "remote" in body["providers"]
+    assert "local" in body["providers"]
+    assert len(body["providers"]) >= 1
     for entry in body["providers"].values():
         assert entry["kind"] in ("local", "remote")
         assert "available" in entry
         assert "model" in entry
+        assert isinstance(entry["in_order"], bool)  # 配了但没排进顺序的通道不会被调用
+        assert isinstance(entry["cooldown_remaining_sec"], int)  # 排查"为什么变慢"要看它
     # 本地通道独有:模型当前是否在内存里
     assert "loaded" in body["providers"]["local"]
-    assert "loaded" not in body["providers"]["remote"]
+    remote_entries = [e for e in body["providers"].values() if e["kind"] == "remote"]
+    assert all("loaded" not in e for e in remote_entries)

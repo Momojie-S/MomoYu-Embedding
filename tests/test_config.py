@@ -17,7 +17,7 @@ def test_default_order_is_cloud_first() -> None:
     cfg = Settings(_env_file=None)
     assert cfg.provider_order == "remote,local"
     assert cfg.local_idle_unload_seconds == 1800
-    assert cfg.provider_cooldown_seconds == 60.0
+    assert cfg.provider_cooldown_seconds == 150.0
 
 
 def test_flat_vars_still_build_single_remote() -> None:
@@ -122,3 +122,50 @@ def test_build_service_with_keyless_remote() -> None:
 
     assert service.provider_names == ["ovh", "local"]
     assert table["ovh"].available() is True
+
+
+def test_build_service_wires_cooldown_and_idle_unload() -> None:
+    # 配置必须真的接到服务上(审查发现过"配置了但没接线"的假通过)
+    cfg = Settings(
+        _env_file=None,
+        provider_cooldown_seconds=11.5,
+        local_idle_unload_seconds=77,
+    )
+
+    service, table = build_service(cfg)
+
+    assert service._cooldown_seconds == 11.5
+    assert table["local"]._idle_seconds == 77
+
+
+def test_default_cooldown_beats_caller_budget() -> None:
+    # 调用方(MomoYu-Soul)自己的冷却默认 120 秒;我们的冷却要比它长,
+    # 否则会形成「调用方每次都先撞一次远端超时」的死循环(审查高-1)。
+    cfg = Settings(_env_file=None)
+    assert cfg.provider_cooldown_seconds > 120
+
+
+def test_build_service_rejects_duplicate_names_in_order() -> None:
+    cfg = Settings(_env_file=None, provider_order="remote,remote,local")
+
+    with pytest.raises(ValueError) as exc_info:
+        build_service(cfg)
+
+    assert "重复" in str(exc_info.value)
+
+
+def test_build_service_rejects_blank_remote_name() -> None:
+    cfg = Settings(
+        _env_file=None,
+        remotes=[RemoteConfig(name=" ", base_url="https://x/v1", api_key="k")],
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        build_service(cfg)
+
+    assert "空白" in str(exc_info.value)
+
+
+def test_remote_config_rejects_non_positive_timeout() -> None:
+    with pytest.raises(ValueError):
+        RemoteConfig(name="x", base_url="https://x/v1", timeout_seconds=0)

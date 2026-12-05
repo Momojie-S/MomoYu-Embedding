@@ -1,6 +1,8 @@
-"""EmbedService 降级逻辑的单元测试。
+"""EmbedService 降级与冷却逻辑的单元测试。
 
-不加载真模型,用假 provider 验证通道切换、熔断跳过、归一化输出。
+不加载真模型,用假 provider 验证通道切换、冷却跳过、归一化输出。
+FakeProvider 用 attempts 记录「被尝试了几次」(在抛错之前就加一),
+这样「冷却中被跳过」的断言才不会假通过。
 """
 
 from __future__ import annotations
@@ -8,22 +10,28 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from momoyu_embedding.providers.base import TransientEmbedError
 from momoyu_embedding.service import EmbedService, normalize
 
 
 class FakeProvider:
-    """可编排成败的假 provider。"""
+    """可编排成败的假 provider。
+
+    error 抛出时 attempts 也会 +1——先计数再抛错,尝试过就是尝试过。
+    """
 
     def __init__(self, name: str, *, available: bool = True, error: Exception | None = None) -> None:
         self.name = name
         self._available = available
         self._error = error
+        self.attempts = 0
         self.calls: list[list[str]] = []
 
     def available(self) -> bool:
         return self._available
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        self.attempts += 1
         if self._error is not None:
             raise self._error
         self.calls.append(texts)
@@ -40,7 +48,7 @@ def test_primary_success_short_circuits() -> None:
 
     assert channel == "local"
     assert primary.calls == [["你好"]]
-    assert secondary.calls == []  # 主通道成功,兜底不应被调用
+    assert secondary.attempts == 0  # 主通道成功,兜底不应被调用
 
 
 def test_fallback_when_primary_fails() -> None:
@@ -62,6 +70,7 @@ def test_unavailable_provider_is_skipped_without_call() -> None:
     _, channel = service.embed(["你好"])
 
     assert channel == "remote"
+    assert primary.attempts == 0
 
 
 def test_all_fail_raises_with_reasons() -> None:
@@ -92,6 +101,7 @@ def test_output_is_l2_normalized() -> None:
 def test_length_mismatch_is_treated_as_failure() -> None:
     class WrongLengthProvider(FakeProvider):
         def embed(self, texts: list[str]) -> list[list[float]]:
+            self.attempts += 1
             return [[3.0, 4.0]]  # 输入两条只返回一条
 
     service = EmbedService(
@@ -123,38 +133,55 @@ def test_order_respected_across_three_providers() -> None:
     _, channel = service.embed(["你好"])
 
     assert channel == "remote-a"
-    assert second.calls == [] and third.calls == []
+    assert second.attempts == 0 and third.attempts == 0
 
 
-def test_failed_provider_cools_down_then_recovers() -> None:
+def test_transient_failure_cools_provider_down_then_recovers() -> None:
     state = {"now": 0.0}
 
     def clock() -> float:
         return state["now"]
 
-    flaky = FakeProvider("remote-a", error=RuntimeError("503"))
+    flaky = FakeProvider("remote-a", error=TransientEmbedError("503"))
     stable = FakeProvider("local")
     service = EmbedService([flaky, stable], cooldown_seconds=60, clock=clock)
 
     _, channel = service.embed(["一"])
     assert channel == "local"
+    assert flaky.attempts == 1  # 试过了,失败
+    assert service.cooldown_remaining("remote-a") == pytest.approx(60.0)
 
     # 冷却期内直接跳过 flaky,连试都不试
     state["now"] = 30.0
     _, channel = service.embed(["二"])
     assert channel == "local"
-    assert flaky.calls == []
+    assert flaky.attempts == 1  # 没有再被尝试
+    assert service.cooldown_remaining("remote-a") == pytest.approx(30.0)
 
-    # 冷却过后重新尝试;恢复了就正常服务
+    # 冷却过后重新尝试;恢复了就正常服务,冷却记录也被清掉
     flaky._error = None
     state["now"] = 61.0
     _, channel = service.embed(["三"])
     assert channel == "remote-a"
-    assert flaky.calls == [["三"]]
+    assert flaky.attempts == 2
+    assert service.cooldown_remaining("remote-a") == 0.0
+
+
+def test_non_transient_failure_does_not_cooldown() -> None:
+    # 4xx 拒收这类「等也没用」的错误不该触发冷却:下一条正常输入还要能走这个通道
+    rejecting = FakeProvider("remote-a", error=RuntimeError("HTTP 400: input too long"))
+    stable = FakeProvider("local")
+    service = EmbedService([rejecting, stable], cooldown_seconds=60, clock=lambda: 100.0)
+
+    service.embed(["一"])
+    service.embed(["二"])
+
+    assert rejecting.attempts == 2  # 每个请求都仍然先试它
+    assert service.cooldown_remaining("remote-a") == 0.0
 
 
 def test_cooldown_disabled_retries_every_request() -> None:
-    flaky = FakeProvider("remote-a", error=RuntimeError("503"))
+    flaky = FakeProvider("remote-a", error=TransientEmbedError("503"))
     stable = FakeProvider("local")
     service = EmbedService([flaky, stable])  # 默认 cooldown_seconds=0
 
@@ -162,14 +189,17 @@ def test_cooldown_disabled_retries_every_request() -> None:
     service.embed(["二"])
 
     # 没有冷却,失败通道每个请求都会被重新尝试
-    assert flaky.calls == []
+    assert flaky.attempts == 2
     assert stable.calls == [["一"], ["二"]]
 
 
 def test_cooldown_reason_shown_when_all_fail() -> None:
     state = {"now": 0.0}
     service = EmbedService(
-        [FakeProvider("remote-a", error=RuntimeError("a")), FakeProvider("remote-b", available=False)],
+        [
+            FakeProvider("remote-a", error=TransientEmbedError("a")),
+            FakeProvider("remote-b", available=False),
+        ],
         cooldown_seconds=60,
         clock=lambda: state["now"],
     )

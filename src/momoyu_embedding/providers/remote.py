@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import httpx
 
-from momoyu_embedding.providers.base import EmbedVector
+from momoyu_embedding.providers.base import EmbedVector, TransientEmbedError
 
 
 class RemoteProvider:
@@ -51,11 +51,21 @@ class RemoteProvider:
         return self._client
 
     def embed(self, texts: list[str]) -> list[EmbedVector]:
-        resp = self._get_client().post(
-            f"{self.base_url}/embeddings",
-            json={"model": self.model, "input": texts},
-        )
-        resp.raise_for_status()
+        # 连接失败、超时属于暂时性故障,等一等可能就好
+        try:
+            resp = self._get_client().post(
+                f"{self.base_url}/embeddings",
+                json={"model": self.model, "input": texts},
+            )
+        except httpx.TransportError as exc:
+            raise TransientEmbedError(f"远端连接失败: {type(exc).__name__}: {exc}") from exc
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            # 限流和服务端错误是暂时性的;4xx 是这批输入或配置的问题,等也没用
+            if resp.status_code == 429 or resp.status_code >= 500:
+                raise TransientEmbedError(f"远端暂时性故障: HTTP {resp.status_code}") from exc
+            raise
         payload = resp.json()
         # 按 index 归位,保证输出顺序和输入一致
         data = sorted(payload["data"], key=lambda item: item["index"])
